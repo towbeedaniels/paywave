@@ -16,10 +16,12 @@ import (
 )
 
 type fakeChargeService struct {
-	result service.ChargeResult
-	err    error
-	txn    domain.Transaction
-	lastIn service.InitializeChargeInput
+	result         service.ChargeResult
+	captureResult  domain.CaptureCardChargeResult
+	err            error
+	txn            domain.Transaction
+	lastIn         service.InitializeChargeInput
+	lastCaptureRef string
 }
 
 func (f *fakeChargeService) InitializeCharge(_ context.Context, _ domain.Principal, in service.InitializeChargeInput) (service.ChargeResult, error) {
@@ -35,6 +37,14 @@ func (f *fakeChargeService) GetTransaction(_ context.Context, _ domain.Principal
 		return domain.Transaction{}, f.err
 	}
 	return f.txn, nil
+}
+
+func (f *fakeChargeService) CaptureCardCharge(_ context.Context, _ domain.Principal, reference string) (domain.CaptureCardChargeResult, error) {
+	f.lastCaptureRef = reference
+	if f.err != nil {
+		return domain.CaptureCardChargeResult{}, f.err
+	}
+	return f.captureResult, nil
 }
 
 func strPtr(s string) *string { return &s }
@@ -166,3 +176,64 @@ func TestGetTransactionHandler(t *testing.T) {
 		t.Fatalf("not-found status = %d, want 404", rec.Code)
 	}
 }
+
+func TestCaptureCardChargeHandler(t *testing.T) {
+	txn := domain.Transaction{
+		ID:              "txn-1",
+		MerchantID:      "merchant-1",
+		Reference:       "paywave_txn_abc",
+		AmountKobo:      250000,
+		Currency:        "NGN",
+		Status:          domain.TransactionPending,
+		Channel:         domain.ChannelCard,
+		CustomerEmail:   strPtr("ada@example.ng"),
+		CustomerName:    strPtr("Adaeze Obi"),
+		CardLast4:       strPtr("1111"),
+		CardExpiryMonth: strPtrInt(12),
+		CardExpiryYear:  strPtrInt(2030),
+		Metadata:        json.RawMessage(`{}`),
+	}
+
+	// Happy path.
+	fake := &fakeChargeService{captureResult: domain.CaptureCardChargeResult{Transaction: txn}}
+	h := NewChargeHandler(fake, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("reference", "paywave_txn_abc")
+	req := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/capture", nil)
+	req = req.WithContext(context.WithValue(domain.WithPrincipal(req.Context(), domain.Principal{MerchantID: "merchant-1"}), chi.RouteCtxKey, rctx))
+	rec := httptest.NewRecorder()
+	h.CaptureCardCharge(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if fake.lastCaptureRef != "paywave_txn_abc" {
+		t.Errorf("lastCaptureRef = %q, want paywave_txn_abc", fake.lastCaptureRef)
+	}
+
+	// Not found.
+	fake.err = domain.ErrNotFound
+	rec = httptest.NewRecorder()
+	h.CaptureCardCharge(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("not-found status = %d, want 404", rec.Code)
+	}
+
+	// Already terminal.
+	fake.err = domain.ErrAlreadyTerminal
+	rec = httptest.NewRecorder()
+	h.CaptureCardCharge(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("already terminal status = %d, want 409", rec.Code)
+	}
+
+	// No principal.
+	fake.err = nil
+	reqNoPrincipal := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/capture", nil)
+	rec = httptest.NewRecorder()
+	h.CaptureCardCharge(rec, reqNoPrincipal)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no principal status = %d, want 401", rec.Code)
+	}
+}
+
+func strPtrInt(i int) *int { return &i }

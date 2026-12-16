@@ -37,6 +37,7 @@ type TransactionRepository interface {
 	CreatePendingCharge(ctx context.Context, params CreateChargeParams) (domain.Transaction, error)
 	GetTransactionByReferenceForMerchant(ctx context.Context, merchantID, reference string) (domain.Transaction, error)
 	GetTransactionByReference(ctx context.Context, reference string) (domain.Transaction, error)
+	CaptureCardCharge(ctx context.Context, reference, merchantID string) (domain.CaptureCardChargeResult, error)
 }
 
 // CreateChargeParams aliases the domain params so the Postgres
@@ -84,17 +85,18 @@ type ChargeService struct {
 	repo     TransactionRepository
 	provider payment.Provider
 	idem     IdempotencyStore
+	enqueuer DeliveryEnqueuer
 	logger   *slog.Logger
 }
 
 // NewChargeService wires the charge use case. Dependencies are
 // interfaces so tests substitute fakes at the same seams production
 // uses.
-func NewChargeService(repo TransactionRepository, provider payment.Provider, idem IdempotencyStore, logger *slog.Logger) *ChargeService {
+func NewChargeService(repo TransactionRepository, provider payment.Provider, idem IdempotencyStore, enqueuer DeliveryEnqueuer, logger *slog.Logger) *ChargeService {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &ChargeService{repo: repo, provider: provider, idem: idem, logger: logger}
+	return &ChargeService{repo: repo, provider: provider, idem: idem, enqueuer: enqueuer, logger: logger}
 }
 
 // InitializeCharge validates the request, honors the Idempotency-Key,
@@ -172,6 +174,33 @@ func (s *ChargeService) GetTransaction(ctx context.Context, principal domain.Pri
 	return txn, nil
 }
 
+// CaptureCardCharge settles a pending card charge: posts the balanced
+// settlement journal, marks the transaction success, and enqueues the
+// charge.success merchant webhook delivery.
+func (s *ChargeService) CaptureCardCharge(ctx context.Context, principal domain.Principal, reference string) (domain.CaptureCardChargeResult, error) {
+	if principal.MerchantID == "" {
+		return domain.CaptureCardChargeResult{}, fmt.Errorf("%w: unauthenticated", ErrValidation)
+	}
+	if strings.TrimSpace(reference) == "" {
+		return domain.CaptureCardChargeResult{}, fmt.Errorf("%w: reference is required", ErrValidation)
+	}
+
+	result, err := s.repo.CaptureCardCharge(ctx, strings.TrimSpace(reference), principal.MerchantID)
+	if err != nil {
+		return domain.CaptureCardChargeResult{}, fmt.Errorf("service: capture card charge: %w", err)
+	}
+
+	// Enqueue the outbound delivery after commit; the reconciler covers
+	// any enqueue lost here.
+	if result.DeliveryID != "" {
+		if err := s.enqueuer.EnqueueDelivery(ctx, result.DeliveryID); err != nil {
+			s.logger.Warn("card capture: delivery enqueue failed, reconciler will retry",
+				"delivery_id", result.DeliveryID, "error", err)
+		}
+	}
+
+	return result, nil
+}
 func (s *ChargeService) resolveReplay(ctx context.Context, principal domain.Principal, record *domain.IdempotencyRecord, fingerprint string) (ChargeResult, error) {
 	if record == nil {
 		return ChargeResult{}, ErrIdempotencyInProgress

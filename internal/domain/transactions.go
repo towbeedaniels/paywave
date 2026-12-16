@@ -12,6 +12,12 @@ var (
 	ErrDuplicateReference         = errors.New("domain: transaction reference already exists")
 	ErrDuplicateMerchantReference = errors.New("domain: merchant reference already exists for this merchant")
 	ErrDuplicateVirtualAccount    = errors.New("domain: virtual account number already exists")
+	// ErrAlreadyTerminal is returned when an operation targets a charge
+	// that is no longer pending (already success/failed/abandoned/expired).
+	ErrAlreadyTerminal = errors.New("domain: transaction is not pending")
+	// ErrNotACardCharge is returned when an operation targets a non-card
+	// charge with card-specific logic.
+	ErrNotACardCharge = errors.New("domain: transaction is not a card charge")
 )
 
 // TransactionStatus is the lifecycle state of a charge.
@@ -102,4 +108,10 @@ func (t Transaction) HasVirtualAccount() bool {
 // HasCard reports whether the charge was initialized on the card rail.
 func (t Transaction) HasCard() bool {
 	return t.CardLast4 != nil && *t.CardLast4 != ""
+}
+
+// CaptureCardChargeResult is the outcome of settling a card charge.
+type CaptureCardChargeResult struct {
+	Transaction Transaction
+	DeliveryID  string // empty when no outbound delivery is configured
 }

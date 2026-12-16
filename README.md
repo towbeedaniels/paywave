@@ -60,6 +60,9 @@ and the module-by-module build order.
 - [x] Card channel — `POST /v1/charges/initialize` accepts `channel: card`
       with card_number/expiry/cvv; Luhn validation, full PAN never stored
       (last4 only), pending transaction with no virtual account, no provider call
+- [x] Card capture — `POST /v1/charges/{reference}/capture` settles a pending
+      card charge: balanced journal (Dr clearing / Cr payable / Cr fee_income),
+      success status, and `charge.success` merchant webhook delivery
 
 ## Run it (infrastructure)
 

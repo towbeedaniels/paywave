@@ -15,11 +15,12 @@ import (
 // --- fakes ---------------------------------------------------------------
 
 type fakeRepo struct {
-	lastParams CreateChargeParams
-	txn        domain.Transaction
-	err        error
-	byRef      map[string]domain.Transaction
-	creates    int
+	lastParams     CreateChargeParams
+	txn            domain.Transaction
+	err            error
+	byRef          map[string]domain.Transaction
+	creates        int
+	lastCaptureRef string
 }
 
 func (f *fakeRepo) CreatePendingCharge(_ context.Context, p CreateChargeParams) (domain.Transaction, error) {
@@ -70,6 +71,28 @@ func (f *fakeRepo) GetTransactionByReference(_ context.Context, reference string
 		return domain.Transaction{}, domain.ErrNotFound
 	}
 	return txn, nil
+}
+
+func (f *fakeRepo) CaptureCardCharge(_ context.Context, reference, merchantID string) (domain.CaptureCardChargeResult, error) {
+	txn, ok := f.byRef[reference]
+	if !ok || txn.MerchantID != merchantID {
+		return domain.CaptureCardChargeResult{}, domain.ErrNotFound
+	}
+	if f.err != nil {
+		return domain.CaptureCardChargeResult{}, f.err
+	}
+	if txn.Channel != domain.ChannelCard {
+		return domain.CaptureCardChargeResult{}, domain.ErrNotACardCharge
+	}
+	if txn.Status != domain.TransactionPending {
+		return domain.CaptureCardChargeResult{}, domain.ErrAlreadyTerminal
+	}
+	f.lastCaptureRef = reference
+	txn.Status = domain.TransactionSuccess
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	txn.PaidAt = &now
+	f.byRef[reference] = txn
+	return domain.CaptureCardChargeResult{Transaction: txn}, nil
 }
 
 type fakeIdem struct {
@@ -132,7 +155,7 @@ func newTestService(t *testing.T) (*ChargeService, *fakeRepo, *countingProvider,
 	repo := &fakeRepo{byRef: map[string]domain.Transaction{}}
 	prov := &countingProvider{inner: sb}
 	idem := newFakeIdem()
-	return NewChargeService(repo, prov, idem, nil), repo, prov, idem
+	return NewChargeService(repo, prov, idem, nil, nil), repo, prov, idem
 }
 
 var testPrincipal = domain.Principal{MerchantID: "merchant-1", APIKeyID: "key-1", KeyType: domain.APIKeyTest}
@@ -328,6 +351,84 @@ func TestInitializeChargeCardRejectsStoredPAN(t *testing.T) {
 	}
 	if repo.lastParams.CardLast4 != nil && *repo.lastParams.CardLast4 == "5555555555554444" {
 		t.Error("full PAN leaked into repo card_last4")
+	}
+}
+
+func TestCaptureCardCharge(t *testing.T) {
+	svc, repo, _, _ := newTestService(t)
+
+	// Create a pending card charge first.
+	in := validInput()
+	in.Channel = "card"
+	in.CardNumber = "4111111111111111"
+	in.CardExpiryMonth = 12
+	in.CardExpiryYear = 2030
+	in.CardCVV = "123"
+	created, err := svc.InitializeCharge(context.Background(), testPrincipal, in)
+	if err != nil {
+		t.Fatalf("InitializeCharge: %v", err)
+	}
+
+	result, err := svc.CaptureCardCharge(context.Background(), testPrincipal, created.Transaction.Reference)
+	if err != nil {
+		t.Fatalf("CaptureCardCharge: %v", err)
+	}
+	if result.Transaction.Status != domain.TransactionSuccess {
+		t.Errorf("status = %q, want success", result.Transaction.Status)
+	}
+	if result.Transaction.PaidAt == nil {
+		t.Error("paid_at not set")
+	}
+	if repo.lastCaptureRef != created.Transaction.Reference {
+		t.Errorf("repo reference = %q, want %q", repo.lastCaptureRef, created.Transaction.Reference)
+	}
+}
+
+func TestCaptureCardChargeNotACardCharge(t *testing.T) {
+	svc, _, _, _ := newTestService(t)
+
+	in := validInput() // channel defaults to virtual_account
+	created, err := svc.InitializeCharge(context.Background(), testPrincipal, in)
+	if err != nil {
+		t.Fatalf("InitializeCharge: %v", err)
+	}
+
+	_, err = svc.CaptureCardCharge(context.Background(), testPrincipal, created.Transaction.Reference)
+	if !errors.Is(err, domain.ErrNotACardCharge) {
+		t.Fatalf("err = %v, want ErrNotACardCharge", err)
+	}
+}
+
+func TestCaptureCardChargeAlreadyTerminal(t *testing.T) {
+	svc, _, _, _ := newTestService(t)
+
+	in := validInput()
+	in.Channel = "card"
+	in.CardNumber = "4111111111111111"
+	in.CardExpiryMonth = 12
+	in.CardExpiryYear = 2030
+	in.CardCVV = "123"
+	created, err := svc.InitializeCharge(context.Background(), testPrincipal, in)
+	if err != nil {
+		t.Fatalf("InitializeCharge: %v", err)
+	}
+	// First capture succeeds.
+	if _, err := svc.CaptureCardCharge(context.Background(), testPrincipal, created.Transaction.Reference); err != nil {
+		t.Fatalf("first CaptureCardCharge: %v", err)
+	}
+	// Second capture fails: already terminal.
+	_, err = svc.CaptureCardCharge(context.Background(), testPrincipal, created.Transaction.Reference)
+	if !errors.Is(err, domain.ErrAlreadyTerminal) {
+		t.Fatalf("err = %v, want ErrAlreadyTerminal", err)
+	}
+}
+
+func TestCaptureCardChargeNotFound(t *testing.T) {
+	svc, _, _, _ := newTestService(t)
+
+	_, err := svc.CaptureCardCharge(context.Background(), testPrincipal, "paywave_txn_nonexistent")
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
 

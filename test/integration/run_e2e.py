@@ -374,6 +374,21 @@ def main():
                        {"Authorization": "Bearer " + k4})
     check("card bad PAN -> 400", st == 400, (st, bad_card))
 
+    # Card capture: settle the pending card charge.
+    st, cap = req("POST", f"/v1/charges/{ref4}/capture", {},
+                  {"Authorization": "Bearer " + k4})
+    check("card capture -> 200 success", st == 200
+          and cap.get("data", {}).get("status") == "success", (st, cap))
+    st, got4b = req("GET", f"/v1/transactions/{ref4}",
+                    headers={"Authorization": "Bearer " + k4})
+    check("card GET after capture -> success", st == 200
+          and got4b["data"]["status"] == "success", (st, got4b))
+
+    # Double capture -> 409 (already terminal).
+    st, cap2 = req("POST", f"/v1/charges/{ref4}/capture", {},
+                   {"Authorization": "Bearer " + k4})
+    check("card double capture -> 409", st == 409, (st, cap2))
+
     # 9. Ledger sanity in SQL: every journal balanced, suspense funded.
     unbalanced = compose_psql(DB_NAME, "-tAc",
         "SELECT count(*) FROM (SELECT journal_id FROM ledger_entries "
@@ -389,9 +404,10 @@ def main():
     payable = compose_psql(DB_NAME, "-tAc",
         "SELECT COALESCE(SUM(l.credit_kobo),0) FROM ledger_entries l "
         "JOIN accounts a ON a.id = l.account_id WHERE a.code LIKE 'merchant_payable:%'").strip()
-    # 1.5% fees: 2250 (150000) + 3750 (250000) = 6000; merchants net 147750 + 246250.
-    check("fee income holds both fees (6000 kobo)", fee_income == "6000", fee_income)
-    check("merchants credited net of fees (394000 kobo)", payable == "394000", payable)
+    # 1.5% fees: 2250 (150000) + 3750 (250000) + 1500 (100000 card) = 7500;
+    # merchants net 147750 + 246250 + 98500 = 492500.
+    check("fee income holds all three fees (7500 kobo)", fee_income == "7500", fee_income)
+    check("merchants credited net of fees (492500 kobo)", payable == "492500", payable)
 
     receiver.shutdown()
     print("\nFAILURES:", failures if failures else "none", flush=True)

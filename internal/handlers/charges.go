@@ -18,6 +18,7 @@ import (
 type ChargeService interface {
 	InitializeCharge(ctx context.Context, principal domain.Principal, in service.InitializeChargeInput) (service.ChargeResult, error)
 	GetTransaction(ctx context.Context, principal domain.Principal, reference string) (domain.Transaction, error)
+	CaptureCardCharge(ctx context.Context, principal domain.Principal, reference string) (domain.CaptureCardChargeResult, error)
 }
 
 // ChargeHandler serves POST /v1/charges/initialize and
@@ -108,18 +109,41 @@ func (h *ChargeHandler) GetTransaction(w http.ResponseWriter, r *http.Request) {
 	httpx.Success(w, http.StatusOK, "ok", chargeResponse(txn))
 }
 
+// CaptureCardCharge handles POST /v1/charges/{reference}/capture.
+// Settles a pending card charge: balanced journal, success status, and
+// charge.success merchant webhook delivery.
+func (h *ChargeHandler) CaptureCardCharge(w http.ResponseWriter, r *http.Request) {
+	principal, ok := domain.PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusUnauthorized, "missing or invalid API key")
+		return
+	}
+
+	result, err := h.charges.CaptureCardCharge(r.Context(), principal, chi.URLParam(r, "reference"))
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+
+	httpx.Success(w, http.StatusOK, "card charge captured", chargeResponse(result.Transaction))
+}
+
 func (h *ChargeHandler) writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrValidation):
 		httpx.Error(w, http.StatusBadRequest, "invalid charge request")
+	case errors.Is(err, domain.ErrAlreadyTerminal):
+		httpx.Error(w, http.StatusConflict, "charge is not pending")
+	case errors.Is(err, domain.ErrNotACardCharge):
+		httpx.Error(w, http.StatusBadRequest, "charge is not a card charge")
+	case errors.Is(err, domain.ErrNotFound):
+		httpx.Error(w, http.StatusNotFound, "transaction not found")
 	case errors.Is(err, service.ErrDuplicateMerchantReference):
 		httpx.Error(w, http.StatusConflict, "merchant_reference already used for this merchant")
 	case errors.Is(err, service.ErrIdempotencyMismatch):
 		httpx.Error(w, http.StatusConflict, "idempotency key already used with a different request")
 	case errors.Is(err, service.ErrIdempotencyInProgress):
 		httpx.Error(w, http.StatusConflict, "a request with this idempotency key is still in progress")
-	case errors.Is(err, domain.ErrNotFound):
-		httpx.Error(w, http.StatusNotFound, "transaction not found")
 	case errors.Is(err, service.ErrProviderUnavailable):
 		h.logger.Error("charge: provider unavailable", "error", err)
 		httpx.Error(w, http.StatusBadGateway, "payment provider unavailable")

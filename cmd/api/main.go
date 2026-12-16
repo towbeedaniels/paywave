@@ -79,7 +79,7 @@ func run(ctx context.Context) error {
 	dispatcher := worker.NewDispatcher(cfg.RedisAddr)
 	defer func() { _ = dispatcher.Close() }()
 
-	chargeService := service.NewChargeService(repo, provider, redis.NewIdempotencyStore(rdb), logger)
+	chargeService := service.NewChargeService(repo, provider, redis.NewIdempotencyStore(rdb), dispatcher, logger)
 	charges := handlers.NewChargeHandler(chargeService, logger)
 	bankCredits := handlers.NewBankWebhookHandler(
 		service.NewBankWebhookService(repo, provider, dispatcher, logger), logger)
@@ -114,6 +114,7 @@ func run(ctx context.Context) error {
 			r.Use(authMiddleware)
 			r.Post("/charges/initialize", charges.Initialize)
 			r.Get("/transactions/{reference}", charges.GetTransaction)
+			r.Post("/charges/{reference}/capture", charges.CaptureCardCharge)
 		})
 	})
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {

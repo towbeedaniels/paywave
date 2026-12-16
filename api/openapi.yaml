@@ -130,6 +130,38 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/charges/{reference}/capture:
+    post:
+      tags: [Charges]
+      operationId: captureCardCharge
+      summary: Capture a pending card charge
+      description: |
+        Settles a pending card charge (`channel: card`) created via
+        `POST /v1/charges/initialize`. Posts the balanced settlement
+        journal (Dr provider clearing / Cr merchant payable / Cr fee
+        income), marks the transaction success, and triggers the
+        `charge.success` merchant webhook.
+
+        Only pending card charges can be captured: virtual-account
+        charges are settled by bank credit webhooks instead, and
+        already-terminal charges return 409.
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          description: Gateway reference returned at initialization (e.g. `paywave_txn_…`)
+          schema: {type: string}
+      responses:
+        '200':
+          description: Card charge captured
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChargeEnvelope'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /internal/webhooks/bank:
     post:
       tags: [Bank webhooks]
