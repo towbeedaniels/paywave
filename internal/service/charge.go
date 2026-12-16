@@ -39,6 +39,7 @@ type TransactionRepository interface {
 	GetTransactionByReference(ctx context.Context, reference string) (domain.Transaction, error)
 	CaptureCardCharge(ctx context.Context, reference, merchantID string) (domain.CaptureCardChargeResult, error)
 	ListTransactionsByMerchant(ctx context.Context, merchantID string, limit, offset int) ([]domain.Transaction, error)
+	Refund(ctx context.Context, reference, merchantID string, amountKobo int64, reason *string) (domain.Transaction, error)
 }
 
 // CreateChargeParams aliases the domain params so the Postgres
@@ -223,6 +224,22 @@ func (s *ChargeService) ListTransactions(ctx context.Context, principal domain.P
 		return nil, fmt.Errorf("service: list transactions: %w", err)
 	}
 	return txns, nil
+}
+
+// Refund reverses a settled charge: posts the reversal journal, marks the
+// transaction refunded, and inserts the refund row — atomically.
+func (s *ChargeService) Refund(ctx context.Context, principal domain.Principal, reference string, amountKobo int64, reason *string) (domain.Transaction, error) {
+	if principal.MerchantID == "" {
+		return domain.Transaction{}, fmt.Errorf("%w: unauthenticated", ErrValidation)
+	}
+	if strings.TrimSpace(reference) == "" {
+		return domain.Transaction{}, fmt.Errorf("%w: reference is required", ErrValidation)
+	}
+	txn, err := s.repo.Refund(ctx, strings.TrimSpace(reference), principal.MerchantID, amountKobo, reason)
+	if err != nil {
+		return domain.Transaction{}, fmt.Errorf("service: refund: %w", err)
+	}
+	return txn, nil
 }
 
 func (s *ChargeService) resolveReplay(ctx context.Context, principal domain.Principal, record *domain.IdempotencyRecord, fingerprint string) (ChargeResult, error) {

@@ -186,6 +186,7 @@ def main():
     compose_psql(DB_NAME, "-q", "-f", "/migrations/001_init_schema.sql")
     compose_psql(DB_NAME, "-q", "-f", "/migrations/002_fees.sql")
     compose_psql(DB_NAME, "-q", "-f", "/migrations/003_card_channels.sql")
+    compose_psql(DB_NAME, "-q", "-f", "/migrations/004_refunds.sql")
 
     pg_port = compose_port("postgres", 5432)
     redis_port = compose_port("redis", 6379)
@@ -463,6 +464,30 @@ def main():
     # List with the old (rotated-away) key -> 401.
     st, _ = req("GET", "/v1/transactions", headers={"Authorization": "Bearer " + k1})
     check("list with rotated key -> 401", st == 401, (st, _))
+
+    # 12. Refund: settle then reverse.
+    # Refund the card charge (ref4 was captured earlier).
+    st, rf = req("POST", f"/v1/charges/{ref4}/refund",
+                 {"amount_kobo": 50000, "reason": "customer requested"},
+                 {"Authorization": "Bearer " + k4})
+    check("refund -> 200 status=refunded", st == 200
+          and rf.get("data", {}).get("status") == "refunded", (st, rf))
+    st, got4c = req("GET", f"/v1/transactions/{ref4}",
+                    headers={"Authorization": "Bearer " + k4})
+    check("refund GET -> refunded", st == 200
+          and got4c["data"]["status"] == "refunded", (st, got4c))
+
+    # Double refund -> 409.
+    st, rf2 = req("POST", f"/v1/charges/{ref4}/refund",
+                  {"amount_kobo": 50000, "reason": "again"},
+                  {"Authorization": "Bearer " + k4})
+    check("double refund -> 409", st == 409, (st, rf2))
+
+    # Refund amount > original -> 409 (already refunded, so can't refund again).
+    st, rf3 = req("POST", f"/v1/charges/{ref4}/refund",
+                  {"amount_kobo": 999999999, "reason": "too much"},
+                  {"Authorization": "Bearer " + k4})
+    check("refund too much -> 409 (already refunded)", st == 409, (st, rf3))
 
     receiver.shutdown()
     print("\nFAILURES:", failures if failures else "none", flush=True)

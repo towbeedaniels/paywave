@@ -68,6 +68,9 @@ and the module-by-module build order.
       (set/clear webhook URL), all behind the merchant's own Bearer API key
 - [x] Transaction list — `GET /v1/transactions?limit=&offset=` returns the
       merchant's transactions newest first with pagination
+- [x] Refunds — `POST /v1/charges/{reference}/refund` reverses a settled
+      charge: posts the balanced reversal journal, marks the transaction
+      `refunded`, and inserts a refund row. A charge can only be refunded once
 
 ## Run it (infrastructure)
 

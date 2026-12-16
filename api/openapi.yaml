@@ -202,6 +202,53 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/charges/{reference}/refund:
+    post:
+      tags: [Charges]
+      operationId: refundCharge
+      summary: Refund a settled charge
+      description: |
+        Reverses a settled charge (`status: success`). Posts a balanced
+        reversal journal (Dr merchant payable / Cr provider clearing,
+        reversing the fee), marks the transaction `refunded`, and inserts
+        a refund row. A charge can only be refunded once.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          description: Gateway reference returned at initialization (e.g. `paywave_txn_…`)
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount_kobo]
+              properties:
+                amount_kobo:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: Refund amount in kobo (<= original amount_kobo)
+                reason:
+                  type: string
+                  description: Optional reason for the refund
+            example: {amount_kobo: 50000, reason: customer requested}
+      responses:
+        '200':
+          description: Charge refunded
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChargeEnvelope'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /v1/me:
     get:
       tags: [Self-serve]

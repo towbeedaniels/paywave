@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,30 @@ func (f *fakeRepo) ListTransactionsByMerchant(_ context.Context, merchantID stri
 		return []domain.Transaction{}, nil
 	}
 	return txns, nil
+}
+
+func (f *fakeRepo) Refund(_ context.Context, reference, merchantID string, amountKobo int64, reason *string) (domain.Transaction, error) {
+	txn, ok := f.byRef[reference]
+	if !ok || txn.MerchantID != merchantID {
+		return domain.Transaction{}, domain.ErrNotFound
+	}
+	if f.err != nil {
+		return domain.Transaction{}, f.err
+	}
+	if txn.RefundedAt != nil {
+		return domain.Transaction{}, domain.ErrAlreadyRefunded
+	}
+	if txn.Status != domain.TransactionSuccess {
+		return domain.Transaction{}, domain.ErrAlreadyTerminal
+	}
+	if amountKobo <= 0 || amountKobo > txn.AmountKobo {
+		return domain.Transaction{}, fmt.Errorf("%w: amount_kobo must be between 1 and %d", domain.ErrValidation, txn.AmountKobo)
+	}
+	txn.Status = domain.TransactionRefunded
+	now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	txn.RefundedAt = &now
+	f.byRef[reference] = txn
+	return txn, nil
 }
 
 type fakeIdem struct {
@@ -449,6 +474,68 @@ func TestCaptureCardChargeNotFound(t *testing.T) {
 	svc, _, _, _ := newTestService(t)
 
 	_, err := svc.CaptureCardCharge(context.Background(), testPrincipal, "paywave_txn_nonexistent")
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestRefund(t *testing.T) {
+	svc, _, _, _ := newTestService(t)
+
+	in := validInput()
+	in.Channel = "card"
+	in.CardNumber = "4111111111111111"
+	in.CardExpiryMonth = 12
+	in.CardExpiryYear = 2030
+	in.CardCVV = "123"
+	created, err := svc.InitializeCharge(context.Background(), testPrincipal, in)
+	if err != nil {
+		t.Fatalf("InitializeCharge: %v", err)
+	}
+	// First capture succeeds.
+	if _, err := svc.CaptureCardCharge(context.Background(), testPrincipal, created.Transaction.Reference); err != nil {
+		t.Fatalf("first CaptureCardCharge: %v", err)
+	}
+
+	reason := "customer requested"
+	result, err := svc.Refund(context.Background(), testPrincipal, created.Transaction.Reference, 50000, &reason)
+	if err != nil {
+		t.Fatalf("Refund: %v", err)
+	}
+	if result.Status != domain.TransactionRefunded {
+		t.Errorf("status = %q, want refunded", result.Status)
+	}
+	if result.RefundedAt == nil {
+		t.Error("refunded_at not set")
+	}
+
+	// Double refund -> ErrAlreadyRefunded.
+	_, err = svc.Refund(context.Background(), testPrincipal, created.Transaction.Reference, 50000, &reason)
+	if !errors.Is(err, domain.ErrAlreadyRefunded) {
+		t.Fatalf("err = %v, want ErrAlreadyRefunded", err)
+	}
+
+	// Refund amount > amount -> ErrValidation (use a fresh pending->success charge).
+	in2 := validInput()
+	in2.Channel = "card"
+	in2.CardNumber = "4111111111111111"
+	in2.CardExpiryMonth = 12
+	in2.CardExpiryYear = 2030
+	in2.CardCVV = "123"
+	created2, err := svc.InitializeCharge(context.Background(), testPrincipal, in2)
+	if err != nil {
+		t.Fatalf("InitializeCharge: %v", err)
+	}
+	if _, err := svc.CaptureCardCharge(context.Background(), testPrincipal, created2.Transaction.Reference); err != nil {
+		t.Fatalf("CaptureCardCharge: %v", err)
+	}
+	_, err = svc.Refund(context.Background(), testPrincipal, created2.Transaction.Reference, 999999999, &reason)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+
+	// Refund not found.
+	_, err = svc.Refund(context.Background(), testPrincipal, "paywave_txn_nonexistent", 50000, &reason)
 	if !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}

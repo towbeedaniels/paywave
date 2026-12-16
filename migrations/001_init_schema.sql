@@ -150,7 +150,7 @@ CREATE TABLE transactions (
     currency                  char(3) NOT NULL DEFAULT 'NGN'
                               CHECK (char_length(btrim(currency)) = 3),
     status                    text NOT NULL DEFAULT 'pending'
-                              CHECK (status IN ('pending', 'success', 'failed', 'abandoned', 'expired')),
+                              CHECK (status IN ('pending', 'success', 'failed', 'abandoned', 'expired', 'refunded')),
     channel                   text NOT NULL DEFAULT 'virtual_account'
                               CHECK (channel IN ('virtual_account', 'card', 'bank_transfer')),
     customer_email            text CHECK (

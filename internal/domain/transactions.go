@@ -13,11 +13,13 @@ var (
 	ErrDuplicateMerchantReference = errors.New("domain: merchant reference already exists for this merchant")
 	ErrDuplicateVirtualAccount    = errors.New("domain: virtual account number already exists")
 	// ErrAlreadyTerminal is returned when an operation targets a charge
-	// that is no longer pending (already success/failed/abandoned/expired).
+	// that is no longer pending (already success/failed/abandoned/expired/refunded).
 	ErrAlreadyTerminal = errors.New("domain: transaction is not pending")
 	// ErrNotACardCharge is returned when an operation targets a non-card
 	// charge with card-specific logic.
 	ErrNotACardCharge = errors.New("domain: transaction is not a card charge")
+	// ErrAlreadyRefunded is returned when a refund targets an already-refunded charge.
+	ErrAlreadyRefunded = errors.New("domain: transaction already refunded")
 )
 
 // TransactionStatus is the lifecycle state of a charge.
@@ -29,6 +31,7 @@ const (
 	TransactionFailed    TransactionStatus = "failed"
 	TransactionAbandoned TransactionStatus = "abandoned"
 	TransactionExpired   TransactionStatus = "expired"
+	TransactionRefunded  TransactionStatus = "refunded"
 )
 
 // Channel is the payment rail a transaction was initialized on.
@@ -68,6 +71,7 @@ type Transaction struct {
 	// FeeKobo is the gateway fee taken at settlement; 0 until success.
 	FeeKobo       int64
 	FailureReason *string
+	RefundedAt    *time.Time
 	Metadata      json.RawMessage
 	CreatedAt     time.Time
 	UpdatedAt     time.Time

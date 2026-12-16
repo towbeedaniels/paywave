@@ -119,6 +119,7 @@ func run(ctx context.Context) error {
 			r.Get("/transactions", charges.ListTransactions)
 			r.Get("/transactions/{reference}", charges.GetTransaction)
 			r.Post("/charges/{reference}/capture", charges.CaptureCardCharge)
+			r.Post("/charges/{reference}/refund", charges.Refund)
 			r.Get("/me", self.GetProfile)
 			r.Post("/me/api-keys", self.RotateAPIKey)
 			r.Patch("/me/webhook-url", self.UpdateWebhookURL)

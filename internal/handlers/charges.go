@@ -21,6 +21,7 @@ type ChargeService interface {
 	GetTransaction(ctx context.Context, principal domain.Principal, reference string) (domain.Transaction, error)
 	CaptureCardCharge(ctx context.Context, principal domain.Principal, reference string) (domain.CaptureCardChargeResult, error)
 	ListTransactions(ctx context.Context, principal domain.Principal, limit, offset int) ([]domain.Transaction, error)
+	Refund(ctx context.Context, principal domain.Principal, reference string, amountKobo int64, reason *string) (domain.Transaction, error)
 }
 
 // ChargeHandler serves POST /v1/charges/initialize and
@@ -169,12 +170,50 @@ func (h *ChargeHandler) ListTransactions(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// Refund handles POST /v1/charges/{reference}/refund. Reverses a settled
+// charge: posts the reversal journal, marks the transaction refunded, and
+// inserts the refund row.
+func (h *ChargeHandler) Refund(w http.ResponseWriter, r *http.Request) {
+	principal, ok := domain.PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusUnauthorized, "missing or invalid API key")
+		return
+	}
+
+	type refundRequest struct {
+		AmountKobo int64  `json:"amount_kobo"`
+		Reason     string `json:"reason"`
+	}
+	var req refundRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	var reason *string
+	if req.Reason != "" {
+		reason = &req.Reason
+	}
+
+	txn, err := h.charges.Refund(r.Context(), principal, chi.URLParam(r, "reference"), req.AmountKobo, reason)
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+
+	httpx.Success(w, http.StatusOK, "charge refunded", chargeResponse(txn))
+}
+
 func (h *ChargeHandler) writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrValidation):
 		httpx.Error(w, http.StatusBadRequest, "invalid charge request")
 	case errors.Is(err, domain.ErrAlreadyTerminal):
 		httpx.Error(w, http.StatusConflict, "charge is not pending")
+	case errors.Is(err, domain.ErrAlreadyRefunded):
+		httpx.Error(w, http.StatusConflict, "charge already refunded")
 	case errors.Is(err, domain.ErrNotACardCharge):
 		httpx.Error(w, http.StatusBadRequest, "charge is not a card charge")
 	case errors.Is(err, domain.ErrNotFound):

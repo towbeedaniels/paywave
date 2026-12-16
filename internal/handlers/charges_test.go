@@ -55,6 +55,18 @@ func (f *fakeChargeService) ListTransactions(_ context.Context, _ domain.Princip
 	return f.listResult, nil
 }
 
+func (f *fakeChargeService) Refund(_ context.Context, _ domain.Principal, reference string, amountKobo int64, reason *string) (domain.Transaction, error) {
+	if f.err != nil {
+		return domain.Transaction{}, f.err
+	}
+	txn := f.txn
+	if txn.Status == domain.TransactionRefunded {
+		return domain.Transaction{}, domain.ErrAlreadyRefunded
+	}
+	txn.Status = domain.TransactionRefunded
+	return txn, nil
+}
+
 func strPtr(s string) *string { return &s }
 
 func sampleTxn() domain.Transaction {
@@ -280,6 +292,66 @@ func TestListTransactionsHandler(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/v1/transactions", nil)
 	rec = httptest.NewRecorder()
 	h.ListTransactions(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no principal status = %d, want 401", rec.Code)
+	}
+}
+
+func TestRefundHandler(t *testing.T) {
+	txn := domain.Transaction{
+		ID:              "txn-1",
+		Reference:       "paywave_txn_abc",
+		AmountKobo:      250000,
+		Currency:        "NGN",
+		Status:          domain.TransactionSuccess,
+		Channel:         domain.ChannelCard,
+		CardLast4:       strPtr("1111"),
+		CardExpiryMonth: strPtrInt(12),
+		CardExpiryYear:  strPtrInt(2030),
+	}
+	fake := &fakeChargeService{txn: txn}
+	h := NewChargeHandler(fake, nil)
+
+	body := `{"amount_kobo":50000,"reason":"customer requested"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/refund", strings.NewReader(body))
+	req = withPrincipal(req)
+	rec := httptest.NewRecorder()
+	h.Refund(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeBody(t, rec)["data"].(map[string]any)
+	if data["status"] != "refunded" {
+		t.Errorf("data.status = %v, want refunded", data["status"])
+	}
+
+	// Already refunded -> 409.
+	fake.err = domain.ErrAlreadyRefunded
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/refund", strings.NewReader(body))
+	req2 = withPrincipal(req2)
+	rec = httptest.NewRecorder()
+	h.Refund(rec, req2)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("already refunded status = %d, want 409", rec.Code)
+	}
+
+	// Not found.
+	fake.txn.Status = domain.TransactionSuccess
+	fake.err = domain.ErrNotFound
+	req3 := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/refund", strings.NewReader(body))
+	req3 = withPrincipal(req3)
+	rec = httptest.NewRecorder()
+	h.Refund(rec, req3)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("not found status = %d, want 404", rec.Code)
+	}
+
+	// No principal.
+	fake.err = nil
+	req4 := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/refund", strings.NewReader(body))
+	rec = httptest.NewRecorder()
+	h.Refund(rec, req4)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no principal status = %d, want 401", rec.Code)
 	}
