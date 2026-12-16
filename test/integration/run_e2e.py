@@ -312,7 +312,33 @@ def main():
                         {"Authorization": "Bearer " + d["api_key"]})
     check("admin-issued key authenticates -> 201", st == 201, (st, via_admin))
 
-    # 8. Ledger sanity in SQL: every journal balanced, suspense funded.
+    # Suspend: the admin-issued key can no longer initialize charges.
+    st, susp = req("PATCH", f"/v1/admin/merchants/{admin_mid}/status",
+                   {"status": "suspended"}, adm)
+    check("suspend merchant -> 200 status=suspended",
+          st == 200 and susp["data"]["status"] == "suspended", (st, susp))
+    st, locked = req("POST", "/v1/charges/initialize", {"amount_kobo": 500},
+                     {"Authorization": "Bearer " + d["api_key"]})
+    check("suspended merchant key -> 401 on charge initialize", st == 401, (st, locked))
+
+    # Reactivate: the key works again.
+    st, rea = req("PATCH", f"/v1/admin/merchants/{admin_mid}/status",
+                  {"status": "active"}, adm)
+    check("reactivate merchant -> 200 status=active",
+          st == 200 and rea["data"]["status"] == "active", (st, rea))
+    st, via_admin2 = req("POST", "/v1/charges/initialize", {"amount_kobo": 500},
+                         {"Authorization": "Bearer " + d["api_key"]})
+    check("reactivated merchant key authenticates -> 201", st == 201, (st, via_admin2))
+
+    # Bad status -> 400; unknown merchant -> 404.
+    st, bad = req("PATCH", f"/v1/admin/merchants/{admin_mid}/status",
+                  {"status": "frozen"}, adm)
+    check("invalid status -> 400", st == 400, (st, bad))
+    st, unk = req("PATCH", "/v1/admin/merchants/22222222-2222-4222-8222-222222222222/status",
+                  {"status": "suspended"}, adm)
+    check("suspend unknown merchant -> 404", st == 404, (st, unk))
+
+    # 9. Ledger sanity in SQL: every journal balanced, suspense funded.
     unbalanced = compose_psql(DB_NAME, "-tAc",
         "SELECT count(*) FROM (SELECT journal_id FROM ledger_entries "
         "GROUP BY journal_id HAVING SUM(debit_kobo) <> SUM(credit_kobo)) s").strip()

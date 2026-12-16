@@ -108,6 +108,7 @@ func run(ctx context.Context) error {
 			r.Post("/merchants", admin.CreateMerchant)
 			r.Post("/merchants/{merchant_id}/api-keys", admin.IssueAPIKey)
 			r.Get("/merchants/{merchant_id}", admin.GetMerchant)
+			r.Patch("/merchants/{merchant_id}/status", admin.UpdateMerchantStatus)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(authMiddleware)

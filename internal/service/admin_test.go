@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"paywave/internal/domain"
 	"paywave/internal/store/postgres"
@@ -15,6 +16,7 @@ type fakeAdminRepo struct {
 	merchant       domain.Merchant
 	merchantFound  bool
 	duplicateEmail bool
+	updateErr      bool
 
 	createMerchantCalls int
 	lastMerchantParams  postgres.CreateMerchantParams
@@ -22,6 +24,10 @@ type fakeAdminRepo struct {
 
 	createKeyCalls int
 	lastRevoke     bool
+
+	updateStatusCalls int
+	lastStatus        domain.MerchantStatus
+	lastUpdateID      string
 }
 
 func (f *fakeAdminRepo) CreateMerchantWithAPIKey(_ context.Context, params postgres.CreateMerchantParams, key postgres.NewAPIKeyParams) (domain.Merchant, domain.APIKey, error) {
@@ -60,6 +66,19 @@ func (f *fakeAdminRepo) FindMerchantByID(_ context.Context, id string) (domain.M
 		return domain.Merchant{}, fmt.Errorf("postgres: merchant by id: %w", domain.ErrNotFound)
 	}
 	return f.merchant, nil
+}
+
+func (f *fakeAdminRepo) UpdateMerchantStatus(_ context.Context, id string, status domain.MerchantStatus) (domain.Merchant, error) {
+	f.updateStatusCalls++
+	f.lastStatus = status
+	f.lastUpdateID = id
+	if f.updateErr {
+		return domain.Merchant{}, fmt.Errorf("postgres: update merchant status: db down")
+	}
+	m := f.merchant
+	m.Status = status
+	m.UpdatedAt = time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	return m, nil
 }
 
 func TestCreateMerchantDefaults(t *testing.T) {
@@ -207,3 +226,75 @@ func TestGetMerchant(t *testing.T) {
 		t.Fatalf("GetMerchant(unknown) error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestUpdateMerchantStatus(t *testing.T) {
+	merchant := domain.Merchant{
+		ID:            "11111111-1111-4111-8111-111111111111",
+		Status:        domain.MerchantActive,
+		WebhookSecret: ptrString("whsec_test_secret"),
+	}
+	repo := &fakeAdminRepo{merchant: merchant, merchantFound: true}
+	svc := NewAdminService(repo, nil)
+
+	got, err := svc.UpdateMerchantStatus(context.Background(), merchant.ID, domain.MerchantSuspended)
+	if err != nil {
+		t.Fatalf("UpdateMerchantStatus(suspend) error = %v, want nil", err)
+	}
+	if got.Status != domain.MerchantSuspended {
+		t.Errorf("status = %q, want suspended", got.Status)
+	}
+	if repo.updateStatusCalls != 1 || repo.lastUpdateID != merchant.ID || repo.lastStatus != domain.MerchantSuspended {
+		t.Errorf("repo call: calls=%d id=%q status=%q", repo.updateStatusCalls, repo.lastUpdateID, repo.lastStatus)
+	}
+
+	// Reactivate.
+	got, err = svc.UpdateMerchantStatus(context.Background(), merchant.ID, domain.MerchantActive)
+	if err != nil || got.Status != domain.MerchantActive {
+		t.Fatalf("UpdateMerchantStatus(reactivate) = %+v, %v; want active, nil", got, err)
+	}
+}
+
+func TestUpdateMerchantStatusValidation(t *testing.T) {
+	repo := &fakeAdminRepo{merchantFound: true}
+	svc := NewAdminService(repo, nil)
+
+	_, err := svc.UpdateMerchantStatus(context.Background(), "", domain.MerchantSuspended)
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("empty id error = %v, want ErrValidation", err)
+	}
+	_, err = svc.UpdateMerchantStatus(context.Background(), "m-1", domain.MerchantStatus("frozen"))
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad status error = %v, want ErrValidation", err)
+	}
+	if repo.updateStatusCalls != 0 {
+		t.Errorf("repo update calls = %d, want 0 (validation before persistence)", repo.updateStatusCalls)
+	}
+}
+
+func TestUpdateMerchantStatusUnknownMerchant(t *testing.T) {
+	repo := &fakeAdminRepo{merchantFound: false}
+	svc := NewAdminService(repo, nil)
+
+	_, err := svc.UpdateMerchantStatus(context.Background(), "22222222-2222-4222-8222-222222222222", domain.MerchantSuspended)
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown merchant error = %v, want ErrNotFound", err)
+	}
+	if repo.updateStatusCalls != 0 {
+		t.Errorf("repo update calls = %d, want 0 for unknown merchant", repo.updateStatusCalls)
+	}
+}
+
+func TestUpdateMerchantStatusRepoError(t *testing.T) {
+	repo := &fakeAdminRepo{merchant: domain.Merchant{ID: "m-1"}, merchantFound: true, updateErr: true}
+	svc := NewAdminService(repo, nil)
+
+	_, err := svc.UpdateMerchantStatus(context.Background(), "m-1", domain.MerchantSuspended)
+	if !strings.Contains(err.Error(), "db down") {
+		t.Fatalf("repo error not propagated: %v", err)
+	}
+	if repo.updateStatusCalls != 1 {
+		t.Errorf("repo update calls = %d, want 1", repo.updateStatusCalls)
+	}
+}
+
+func ptrString(s string) *string { return &s }

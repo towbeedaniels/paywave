@@ -125,6 +125,34 @@ func (r *Repository) CreateMerchantWithAPIKey(
 	return merchant, apiKey, nil
 }
 
+// UpdateMerchantStatus sets a merchant's lifecycle state (active/suspended).
+// A suspended merchant's API keys still exist but are rejected by auth, so
+// the merchant can no longer initialize charges — the merchant stays intact
+// (transactions, accounts, ledger rows are not touched).
+func (r *Repository) UpdateMerchantStatus(ctx context.Context, id string, status domain.MerchantStatus) (domain.Merchant, error) {
+	if status != domain.MerchantActive && status != domain.MerchantSuspended {
+		return domain.Merchant{}, fmt.Errorf("%w: unknown merchant status %q", domain.ErrValidation, status)
+	}
+	row := r.pool.QueryRow(ctx,
+		`UPDATE merchants SET status = $2
+		 WHERE id = $1
+		 RETURNING `+merchantColumns,
+		id, status,
+	)
+	m, err := scanMerchant(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Merchant{}, fmt.Errorf("postgres: update merchant status %q: %w", id, domain.ErrNotFound)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+		return domain.Merchant{}, fmt.Errorf("postgres: update merchant status %q: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		return domain.Merchant{}, fmt.Errorf("postgres: update merchant status: %w", err)
+	}
+	return m, nil
+}
+
 // MerchantPayableCode is the deterministic accounts.code for a merchant's
 // settlement account, e.g. "merchant_payable:<uuid>:NGN".
 func MerchantPayableCode(merchantID string) string {

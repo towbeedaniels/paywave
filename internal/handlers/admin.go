@@ -19,6 +19,7 @@ type AdminServicePort interface {
 	CreateMerchant(ctx context.Context, in service.CreateMerchantInput) (service.CreateMerchantResult, error)
 	IssueAPIKey(ctx context.Context, merchantID string, in service.IssueAPIKeyInput) (service.IssueAPIKeyResult, error)
 	GetMerchant(ctx context.Context, merchantID string) (domain.Merchant, error)
+	UpdateMerchantStatus(ctx context.Context, merchantID string, status domain.MerchantStatus) (domain.Merchant, error)
 }
 
 // AdminHandler serves the /v1/admin onboarding endpoints. It is mounted
@@ -117,6 +118,31 @@ func (h *AdminHandler) GetMerchant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.Success(w, http.StatusOK, "ok", merchantResponse(merchant))
+}
+
+type updateMerchantStatusRequest struct {
+	Status domain.MerchantStatus `json:"status"`
+}
+
+// UpdateMerchantStatus handles PATCH /v1/admin/merchants/{merchant_id}/status.
+// Suspending a merchant invalidates its API keys at auth time; reactivating
+// restores them. Transactions and ledger rows are untouched.
+func (h *AdminHandler) UpdateMerchantStatus(w http.ResponseWriter, r *http.Request) {
+	var req updateMerchantStatusRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	merchant, err := h.admin.UpdateMerchantStatus(r.Context(), chi.URLParam(r, "merchant_id"), req.Status)
+	if err != nil {
+		h.writeServiceError(w, err, "invalid status request")
+		return
+	}
+
+	httpx.Success(w, http.StatusOK, "merchant status updated", merchantResponse(merchant))
 }
 
 func (h *AdminHandler) writeServiceError(w http.ResponseWriter, err error, validationMessage string) {

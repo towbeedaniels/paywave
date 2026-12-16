@@ -18,6 +18,7 @@ type AdminRepository interface {
 	CreateMerchantWithAPIKey(ctx context.Context, params postgres.CreateMerchantParams, key postgres.NewAPIKeyParams) (domain.Merchant, domain.APIKey, error)
 	CreateAPIKey(ctx context.Context, merchantID string, params postgres.NewAPIKeyParams, revokeExisting bool) (domain.APIKey, error)
 	FindMerchantByID(ctx context.Context, id string) (domain.Merchant, error)
+	UpdateMerchantStatus(ctx context.Context, id string, status domain.MerchantStatus) (domain.Merchant, error)
 }
 
 // AdminService provisions merchants over HTTP (behind the admin credential)
@@ -187,6 +188,33 @@ func (s *AdminService) GetMerchant(ctx context.Context, merchantID string) (doma
 	if err != nil {
 		return domain.Merchant{}, fmt.Errorf("service: get merchant: %w", err)
 	}
+	return merchant, nil
+}
+
+// UpdateMerchantStatus sets a merchant's lifecycle state (active/suspended).
+// A suspended merchant keeps its keys, accounts, and transaction history —
+// only auth changes: the Bearer middleware rejects keys belonging to a
+// suspended merchant, so no new charges can be initialized.
+func (s *AdminService) UpdateMerchantStatus(ctx context.Context, merchantID string, status domain.MerchantStatus) (domain.Merchant, error) {
+	if strings.TrimSpace(merchantID) == "" {
+		return domain.Merchant{}, fmt.Errorf("%w: merchant_id is required", ErrValidation)
+	}
+	if status != domain.MerchantActive && status != domain.MerchantSuspended {
+		return domain.Merchant{}, fmt.Errorf("%w: status must be active or suspended", ErrValidation)
+	}
+	// Existence check first so an unknown merchant returns 404, not a
+	// no-op update that looks like success.
+	if _, err := s.repo.FindMerchantByID(ctx, merchantID); err != nil {
+		return domain.Merchant{}, fmt.Errorf("service: update merchant status: %w", err)
+	}
+	merchant, err := s.repo.UpdateMerchantStatus(ctx, merchantID, status)
+	if err != nil {
+		return domain.Merchant{}, fmt.Errorf("service: update merchant status: %w", err)
+	}
+
+	s.logger.InfoContext(ctx, "merchant status updated via admin api",
+		"merchant_id", merchant.ID, "status", string(status))
+
 	return merchant, nil
 }
 

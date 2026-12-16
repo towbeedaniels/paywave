@@ -28,6 +28,11 @@ type fakeAdminService struct {
 
 	getResult domain.Merchant
 	getErr    error
+
+	updateResult  domain.Merchant
+	updateErr     error
+	updatedID     string
+	updatedStatus domain.MerchantStatus
 }
 
 func (f *fakeAdminService) CreateMerchant(_ context.Context, in service.CreateMerchantInput) (service.CreateMerchantResult, error) {
@@ -42,6 +47,12 @@ func (f *fakeAdminService) IssueAPIKey(_ context.Context, merchantID string, _ s
 
 func (f *fakeAdminService) GetMerchant(_ context.Context, _ string) (domain.Merchant, error) {
 	return f.getResult, f.getErr
+}
+
+func (f *fakeAdminService) UpdateMerchantStatus(_ context.Context, merchantID string, status domain.MerchantStatus) (domain.Merchant, error) {
+	f.updatedID = merchantID
+	f.updatedStatus = status
+	return f.updateResult, f.updateErr
 }
 
 func ctxWithMerchantID(r *http.Request, id string) *http.Request {
@@ -181,5 +192,62 @@ func TestGetMerchantOmitsSecret(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "whsec_test_secret") {
 		t.Errorf("secret value appeared in response body")
+	}
+}
+
+func TestUpdateMerchantStatus200AndSuspend(t *testing.T) {
+	whsec := "whsec_test_secret"
+	fake := &fakeAdminService{updateResult: domain.Merchant{
+		ID:            "11111111-1111-4111-8111-111111111111",
+		BusinessName:  "Ada Ventures",
+		Email:         "ada@example.ng",
+		FeeBps:        150,
+		WebhookURL:    ptr("https://example.ng/hooks"),
+		WebhookSecret: &whsec,
+		Status:        domain.MerchantSuspended,
+	}}
+	h := NewAdminHandler(fake, nil)
+
+	req := ctxWithMerchantID(httptest.NewRequest(http.MethodPatch, "/v1/admin/merchants/m-1/status",
+		strings.NewReader(`{"status":"suspended"}`)), "m-1")
+	rec := httptest.NewRecorder()
+	h.UpdateMerchantStatus(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	data := decodeEnvelope(t, rec)["data"].(map[string]any)
+	if data["status"] != "suspended" {
+		t.Errorf("data.status = %v, want suspended", data["status"])
+	}
+	if fake.updatedID != "m-1" || fake.updatedStatus != domain.MerchantSuspended {
+		t.Errorf("passthrough: id=%q status=%q", fake.updatedID, fake.updatedStatus)
+	}
+}
+
+func TestUpdateMerchantStatusErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       string
+		svcErr     error
+		wantStatus int
+	}{
+		{"malformed json", `{`, nil, http.StatusBadRequest},
+		{"unknown field", `{"status":"active","extra":1}`, nil, http.StatusBadRequest},
+		{"validation", `{"status":"frozen"}`, fmt.Errorf("%w: status must be active or suspended", service.ErrValidation), http.StatusBadRequest},
+		{"not found", `{"status":"suspended"}`, domain.ErrNotFound, http.StatusNotFound},
+		{"unexpected", `{"status":"suspended"}`, errors.New("db down"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewAdminHandler(&fakeAdminService{updateErr: tc.svcErr}, nil)
+			req := ctxWithMerchantID(httptest.NewRequest(http.MethodPatch, "/v1/admin/merchants/m-1/status",
+				strings.NewReader(tc.body)), "m-1")
+			rec := httptest.NewRecorder()
+			h.UpdateMerchantStatus(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d (%s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }

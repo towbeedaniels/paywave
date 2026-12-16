@@ -105,6 +105,14 @@ curl -s -H "Authorization: Bearer $ADMIN_KEY" localhost:8080/v1/admin/merchants/
 curl -s -X POST localhost:8080/v1/admin/merchants/<merchant_id>/api-keys \
   -H "Authorization: Bearer $ADMIN_KEY" \
   -d '{"key_type":"test","revoke_existing":false}'
+
+# Suspend a merchant (its keys stop authenticating; transactions/ledger untouched):
+curl -s -X PATCH localhost:8080/v1/admin/merchants/<merchant_id>/status \
+  -H "Authorization: Bearer $ADMIN_KEY" -d '{"status":"suspended"}'
+
+# Reactivate:
+curl -s -X PATCH localhost:8080/v1/admin/merchants/<merchant_id>/status \
+  -H "Authorization: Bearer $ADMIN_KEY" -d '{"status":"active"}'
 ```
 
 All monetary values are stored as `BIGINT` **kobo** — never floats.

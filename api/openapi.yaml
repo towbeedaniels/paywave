@@ -297,6 +297,62 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorEnvelope'}
               example: {status: false, message: 'admin API not configured'}
+  /v1/admin/merchants/{merchant_id}/status:
+    parameters:
+      - name: merchant_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    patch:
+      tags: [Admin]
+      operationId: updateMerchantStatus
+      summary: Suspend or reactivate a merchant (admin only)
+      description: |
+        Sets a merchant's lifecycle state (active or suspended). A suspended
+        merchant keeps its keys, accounts, and transaction history — only
+        auth changes: the Bearer middleware rejects keys belonging to a
+        suspended merchant, so no new charges can be initialized.
+        Reactivation restores the keys. Transactions and ledger rows are not
+        touched.
+      security:
+        - AdminKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateMerchantStatusRequest'}
+            example: {status: suspended}
+      responses:
+        '200':
+          description: Merchant status updated
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MerchantEnvelope'}
+        '400':
+          description: Invalid JSON body or failed validation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: invalid status request}
+        '401':
+          description: Missing or invalid admin key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: missing or invalid admin key}
+        '404':
+          description: Merchant not found
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: merchant not found}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: Admin API not configured (ADMIN_API_KEY unset)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: 'admin API not configured'}
   /v1/admin/merchants/{merchant_id}/api-keys:
     parameters:
       - name: merchant_id
@@ -607,6 +663,15 @@ components:
           type: boolean
           default: false
           description: Revoke the merchant's other non-expiring keys in the same operation
+    UpdateMerchantStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [active, suspended]
+          description: active restores the merchant's keys; suspended rejects them at auth time
     Merchant:
       type: object
       required: [id, business_name, email, fee_bps, webhook_url, has_webhook_secret, status, created_at, updated_at]
