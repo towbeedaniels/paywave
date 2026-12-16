@@ -162,6 +162,79 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me:
+    get:
+      tags: [Self-serve]
+      operationId: getProfile
+      summary: Get the authenticated merchant's profile
+      description: |
+        Returns the merchant's own profile, identified by the Bearer API
+        key in the Authorization header. The webhook secret is never
+        returned; use `has_webhook_secret` to check whether one is set.
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: Merchant profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MerchantEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/api-keys:
+    post:
+      tags: [Self-serve]
+      operationId: rotateAPIKey
+      summary: Rotate the authenticated merchant's API key
+      description: |
+        Mints a new `sk_test_` API key for the merchant and revokes all
+        other non-expiring keys in the same operation. The plaintext key
+        is shown once and never retrievable again.
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '201':
+          description: API key rotated; plaintext shown once
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedAPIKeyEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/webhook-url:
+    patch:
+      tags: [Self-serve]
+      operationId: updateWebhookURL
+      summary: Update the authenticated merchant's webhook URL
+      description: |
+        Sets or clears the outbound webhook URL for `charge.success`
+        deliveries. Pass `{"webhook_url": null}` to clear it.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                webhook_url:
+                  type: [string, 'null']
+                  format: uri
+                  description: HTTPS endpoint for charge.success webhooks; null to clear
+            example: {webhook_url: https://example.ng/webhooks/paywave}
+      responses:
+        '200':
+          description: Webhook URL updated
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MerchantEnvelope'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /internal/webhooks/bank:
     post:
       tags: [Bank webhooks]

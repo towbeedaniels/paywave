@@ -153,6 +153,37 @@ func (r *Repository) UpdateMerchantStatus(ctx context.Context, id string, status
 	return m, nil
 }
 
+// UpdateWebhookURL sets a merchant's outbound webhook URL. Empty clears it
+// (no charge.success deliveries). Returns domain.ErrNotFound for unknown
+// merchants.
+func (r *Repository) UpdateWebhookURL(ctx context.Context, id string, webhookURL *string) (domain.Merchant, error) {
+	var url *string
+	if webhookURL != nil {
+		v := strings.TrimSpace(*webhookURL)
+		if v != "" {
+			url = &v
+		}
+	}
+	row := r.pool.QueryRow(ctx,
+		`UPDATE merchants SET webhook_url = $2
+		 WHERE id = $1
+		 RETURNING `+merchantColumns,
+		id, url,
+	)
+	m, err := scanMerchant(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Merchant{}, fmt.Errorf("postgres: update webhook url %q: %w", id, domain.ErrNotFound)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+		return domain.Merchant{}, fmt.Errorf("postgres: update webhook url %q: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		return domain.Merchant{}, fmt.Errorf("postgres: update webhook url: %w", err)
+	}
+	return m, nil
+}
+
 // MerchantPayableCode is the deterministic accounts.code for a merchant's
 // settlement account, e.g. "merchant_payable:<uuid>:NGN".
 func MerchantPayableCode(merchantID string) string {

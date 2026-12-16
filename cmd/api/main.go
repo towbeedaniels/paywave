@@ -93,6 +93,9 @@ func run(ctx context.Context) error {
 		logger.Warn("admin api disabled: ADMIN_API_KEY is not set")
 	}
 
+	// Merchant self-serve behind Bearer API-key auth.
+	self := handlers.NewSelfHandler(service.NewSelfService(repo, logger), logger)
+
 	health := handlers.NewHealthHandler(pool, redis.NewPinger(rdb), cfg.ReadinessTimeout)
 
 	router := chi.NewRouter()
@@ -115,6 +118,9 @@ func run(ctx context.Context) error {
 			r.Post("/charges/initialize", charges.Initialize)
 			r.Get("/transactions/{reference}", charges.GetTransaction)
 			r.Post("/charges/{reference}/capture", charges.CaptureCardCharge)
+			r.Get("/me", self.GetProfile)
+			r.Post("/me/api-keys", self.RotateAPIKey)
+			r.Patch("/me/webhook-url", self.UpdateWebhookURL)
 		})
 	})
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {

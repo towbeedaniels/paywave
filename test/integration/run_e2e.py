@@ -409,6 +409,43 @@ def main():
     check("fee income holds all three fees (7500 kobo)", fee_income == "7500", fee_income)
     check("merchants credited net of fees (492500 kobo)", payable == "492500", payable)
 
+    # 10. Merchant self-serve: profile, key rotation, webhook URL.
+    me_hdr = {"Authorization": "Bearer " + k1}
+    st, me = req("GET", "/v1/me", headers=me_hdr)
+    check("self GET /me -> 200 profile", st == 200
+          and me["data"]["email"] == "e2e-ok@example.ng"
+          and "webhook_secret" not in me["data"]
+          and me["data"]["has_webhook_secret"] is True, (st, me))
+    m1_id = me["data"]["id"]
+
+    st, rotated = req("POST", "/v1/me/api-keys", {}, headers=me_hdr)
+    check("self rotate key -> 201 new plaintext",
+          st == 201 and rotated.get("data", {}).get("api_key", "").startswith("sk_test_"), (st, rotated))
+    new_key = rotated["data"]["api_key"]
+
+    # Old key no longer works.
+    st, _ = req("POST", "/v1/charges/initialize", {"amount_kobo": 1000},
+                {"Authorization": "Bearer " + k1})
+    check("old key rejected after rotation -> 401", st == 401, (st, _))
+
+    # New key works.
+    st, _ = req("POST", "/v1/charges/initialize", {"amount_kobo": 1000},
+                {"Authorization": "Bearer " + new_key})
+    check("new key works -> 201", st == 201, (st, _))
+
+    # Update webhook URL (using new key since k1 was rotated away).
+    new_hdr = {"Authorization": "Bearer " + new_key}
+    st, wh = req("PATCH", "/v1/me/webhook-url",
+                 {"webhook_url": "https://example.ng/new-webhooks"}, headers=new_hdr)
+    check("self update webhook url -> 200", st == 200
+          and wh["data"]["webhook_url"] == "https://example.ng/new-webhooks", (st, wh))
+
+    # Clear webhook URL.
+    st, wh = req("PATCH", "/v1/me/webhook-url",
+                 {"webhook_url": None}, headers=new_hdr)
+    check("self clear webhook url -> 200 null", st == 200
+          and wh["data"]["webhook_url"] is None, (st, wh))
+
     receiver.shutdown()
     print("\nFAILURES:", failures if failures else "none", flush=True)
     return 1 if failures else 0

@@ -63,6 +63,9 @@ and the module-by-module build order.
 - [x] Card capture — `POST /v1/charges/{reference}/capture` settles a pending
       card charge: balanced journal (Dr clearing / Cr payable / Cr fee_income),
       success status, and `charge.success` merchant webhook delivery
+- [x] Merchant self-serve — `GET /v1/me` (profile, secret omitted),
+      `POST /v1/me/api-keys` (rotate key, revokes old ones), `PATCH /v1/me/webhook-url`
+      (set/clear webhook URL), all behind the merchant's own Bearer API key
 
 ## Run it (infrastructure)
 
