@@ -1,0 +1,81 @@
+# Paywave
+
+Production-grade MVP payment gateway API in Go for the Nigerian market —
+virtual accounts (pay-with-transfer), e-commerce charge initialization, and
+HMAC-SHA512-signed merchant webhooks. See `AGENTS.md` for stack invariants
+and the module-by-module build order.
+
+## Status
+
+- [x] Step 1 — folder structure, `docker-compose.yml` (PostgreSQL + Redis),
+      `Makefile`, `.env.example`, `AGENTS.md`
+- [x] Step 2 — `migrations/001_init_schema.sql` (double-entry ledger schema)
+- [x] Foundation module — env `config`, `slog` JSON logging + request logger,
+      pgxpool/Redis wiring (fail-fast ping at boot), chi router with
+      `GET /healthz` + `GET /readyz`, graceful SIGINT/SIGTERM shutdown
+- [x] Auth + seed module — `internal/service` key generation (SHA-256 at
+      rest, plaintext shown once), Postgres repository (merchant + payable
+      account + key in one transaction), Bearer `Authenticate` middleware
+      for `/v1` (mounted by the charge module), `cmd/seed` CLI
+      (`make seed`, re-runs mint an extra key; `-revoke-existing` rotates)
+- [x] Provider adapter — `payment.Provider` interface
+      (`CreateDynamicVirtualAccount`, `VerifyBankWebhookSignature`) and the
+      `sandbox` mock (deterministic NUBANs with CBN check digit,
+      HMAC-SHA512 bank-webhook signing); real BaaS adapters plug in later
+- [x] Charge flow — `POST /v1/charges/initialize` (Bearer auth, Redis
+      `Idempotency-Key` replay protection, sandbox virtual-account
+      allocation, pending transaction persisted) and
+      `GET /v1/transactions/{reference}` (merchant-scoped)
+- [x] Bank webhook + ledger — `POST /internal/webhooks/bank` (provider
+      HMAC verification, `session_id` dedupe, atomic balanced journal
+      Dr provider clearing / Cr merchant payable, mismatches to suspense,
+      `charge.success` outbox row in the same transaction)
+- [x] Webhook dispatcher — `cmd/worker` asynq server delivers outbound
+      webhooks signed `hex(HMAC-SHA512(payload, webhook_secret))` in
+      `X-Gateway-Signature` (5s timeout, every attempt logged), DB-backed
+      backoff retries (30s → 6h, max 5 attempts), and a reconciler that
+      enqueues due pending deliveries from the outbox
+- [x] OpenAPI 3.1 contract — `api/openapi.yaml` (charges, bank webhook,
+      health, merchant `charge.success` webhook callback; SDK-ready for
+      Node.js / Go / Python / PHP)
+- [x] Fee engine — per-merchant `fee_bps` (default 150 = 1.5%, seed flag
+      `-fee-bps`); settlement journal credits merchant payable net of the
+      fee and `fee_income` gross fee, `transactions.fee_kobo` persisted
+      and exposed in charge/webhook payloads
+- [x] Integration tests — `make integration` runs a self-contained
+      end-to-end suite (throwaway DB, API + worker + merchant receiver:
+      auth, idempotent replay, settlement, signed webhook + retry,
+      mismatch/suspense, balanced journals); `make curl-demo` is a
+      manual curl walkthrough against a running stack
+
+## Run it (infrastructure)
+
+```sh
+cp .env.example .env   # optional; defaults work out of the box
+make up                # postgres:5432, redis:6379 (override POSTGRES_PORT / REDIS_PORT if busy)
+make migrate-up        # apply migrations/001_init_schema.sql
+make ps                # container status
+make migrate-status    # list tables
+make down              # stop (data kept in volumes)
+```
+
+If host ports 5432/6379 are already taken (e.g. a local Postgres/Redis):
+
+```sh
+make up POSTGRES_PORT=5433 REDIS_PORT=6380
+```
+
+> This machine: host 5432 is a Homebrew `postgresql@18` and 6379 an
+> SSH-tunneled Redis, so the stack runs remapped and the API must be pointed
+> at the same ports:
+>
+> ```sh
+> make up POSTGRES_PORT=5433 REDIS_PORT=6380
+> DATABASE_URL=postgres://paywave:paywave@localhost:5433/paywave?sslmode=disable \
+> REDIS_ADDR=localhost:6380 BANK_WEBHOOK_SECRET=change-me-local-sandbox-secret \
+> make run-api
+> DATABASE_URL=postgres://paywave:paywave@localhost:5433/paywave?sslmode=disable make seed
+> curl localhost:8080/healthz localhost:8080/readyz
+> ```
+
+All monetary values are stored as `BIGINT` **kobo** — never floats.

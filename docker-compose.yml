@@ -1,0 +1,46 @@
+name: paywave
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: paywave-postgres
+    restart: unless-stopped
+    environment:
+      # Local development defaults only. Override via .env for anything real.
+      POSTGRES_DB: ${POSTGRES_DB:-paywave}
+      POSTGRES_USER: ${POSTGRES_USER:-paywave}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paywave}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - paywave_postgres_data:/var/lib/postgresql/data
+      # Read-only mount so `make migrate-up` can run SQL inside the container
+      # without requiring a local psql installation.
+      - ./migrations:/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-paywave} -d ${POSTGRES_DB:-paywave}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: paywave-redis
+    restart: unless-stopped
+    # AOF persistence: idempotency keys and asynq queues should survive a restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - paywave_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  paywave_postgres_data:
+  paywave_redis_data:

@@ -1,0 +1,334 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"paywave/internal/domain"
+	"paywave/internal/payment"
+)
+
+// Charge-flow sentinels. Handlers map these to HTTP statuses; messages
+// here are safe to begin building a client-facing error on but handlers
+// own the exact wording.
+var (
+	// ErrValidation marks a malformed charge request (HTTP 400).
+	ErrValidation = errors.New("service: invalid charge request")
+	// ErrDuplicateMerchantReference: merchant_reference already used (409).
+	ErrDuplicateMerchantReference = errors.New("service: merchant_reference already used for this merchant")
+	// ErrIdempotencyMismatch: key replayed with a different payload (409).
+	ErrIdempotencyMismatch = errors.New("service: idempotency key already used with a different request")
+	// ErrIdempotencyInProgress: original request still executing (409).
+	ErrIdempotencyInProgress = errors.New("service: a request with this idempotency key is still in progress")
+	// ErrProviderUnavailable: the BaaS adapter failed (502).
+	ErrProviderUnavailable = errors.New("service: payment provider unavailable")
+)
+
+// TransactionRepository is the persistence port the charge flow needs.
+type TransactionRepository interface {
+	CreatePendingCharge(ctx context.Context, params CreateChargeParams) (domain.Transaction, error)
+	GetTransactionByReferenceForMerchant(ctx context.Context, merchantID, reference string) (domain.Transaction, error)
+	GetTransactionByReference(ctx context.Context, reference string) (domain.Transaction, error)
+}
+
+// CreateChargeParams aliases the domain params so the Postgres
+// repository satisfies TransactionRepository structurally.
+type CreateChargeParams = domain.CreateChargeParams
+
+// IdempotencyStore is the Redis idempotency port.
+type IdempotencyStore interface {
+	Claim(ctx context.Context, merchantID, key, fingerprint string) (*domain.IdempotencyRecord, bool, error)
+	Complete(ctx context.Context, merchantID, key, fingerprint, reference string) error
+	Release(ctx context.Context, merchantID, key, fingerprint string) error
+}
+
+// InitializeChargeInput is the validated-by-service charge request.
+type InitializeChargeInput struct {
+	AmountKobo        int64
+	Currency          string
+	MerchantReference string
+	CustomerEmail     string
+	CustomerName      string
+	Metadata          json.RawMessage
+	IdempotencyKey    string
+}
+
+// ChargeResult is a created (or replayed) pending charge.
+type ChargeResult struct {
+	Transaction      domain.Transaction
+	IdempotentReplay bool
+}
+
+// ChargeService implements charge initialization and lookup.
+type ChargeService struct {
+	repo     TransactionRepository
+	provider payment.Provider
+	idem     IdempotencyStore
+	logger   *slog.Logger
+}
+
+// NewChargeService wires the charge use case. Dependencies are
+// interfaces so tests substitute fakes at the same seams production
+// uses.
+func NewChargeService(repo TransactionRepository, provider payment.Provider, idem IdempotencyStore, logger *slog.Logger) *ChargeService {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &ChargeService{repo: repo, provider: provider, idem: idem, logger: logger}
+}
+
+// InitializeCharge validates the request, honors the Idempotency-Key,
+// allocates a dynamic virtual account from the provider, and persists
+// the pending transaction. A replayed key with the same fingerprint
+// returns the original transaction without touching the provider again.
+func (s *ChargeService) InitializeCharge(ctx context.Context, principal domain.Principal, in InitializeChargeInput) (ChargeResult, error) {
+	if principal.MerchantID == "" {
+		return ChargeResult{}, fmt.Errorf("%w: unauthenticated", ErrValidation)
+	}
+	req, err := validateChargeInput(in)
+	if err != nil {
+		return ChargeResult{}, err
+	}
+	fingerprint := chargeFingerprint(req)
+
+	idemKey := strings.TrimSpace(in.IdempotencyKey)
+	claimed := false
+	if idemKey != "" {
+		record, isClaimed, err := s.idem.Claim(ctx, principal.MerchantID, idemKey, fingerprint)
+		if err != nil {
+			return ChargeResult{}, fmt.Errorf("service: idempotency claim: %w", err)
+		}
+		if !isClaimed {
+			return s.resolveReplay(ctx, principal, record, fingerprint)
+		}
+		claimed = true
+	}
+	// Any failure after claiming must free the key so the client can
+	// retry; success replaces the claim with a completed record.
+	completed := false
+	defer func() {
+		if claimed && !completed {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.idem.Release(releaseCtx, principal.MerchantID, idemKey, fingerprint); err != nil {
+				s.logger.Warn("charge: idempotency release failed", "error", err)
+			}
+		}
+	}()
+
+	result, err := s.createCharge(ctx, principal, req)
+	if err != nil {
+		return ChargeResult{}, err
+	}
+
+	if claimed {
+		if err := s.idem.Complete(ctx, principal.MerchantID, idemKey, fingerprint, result.Transaction.Reference); err != nil {
+			// The charge exists; a failed completion only risks a
+			// duplicate on replay, which DB uniques still guard for
+			// merchant_reference. Log loudly rather than failing the
+			// already-created charge.
+			s.logger.Error("charge: idempotency completion failed",
+				"error", err, "reference", result.Transaction.Reference)
+		} else {
+			completed = true
+		}
+	}
+	return result, nil
+}
+
+// GetTransaction returns a merchant's transaction by gateway reference.
+// Cross-merchant references surface as domain.ErrNotFound.
+func (s *ChargeService) GetTransaction(ctx context.Context, principal domain.Principal, reference string) (domain.Transaction, error) {
+	if principal.MerchantID == "" {
+		return domain.Transaction{}, fmt.Errorf("%w: unauthenticated", ErrValidation)
+	}
+	if strings.TrimSpace(reference) == "" {
+		return domain.Transaction{}, fmt.Errorf("%w: reference is required", ErrValidation)
+	}
+	txn, err := s.repo.GetTransactionByReferenceForMerchant(ctx, principal.MerchantID, strings.TrimSpace(reference))
+	if err != nil {
+		return domain.Transaction{}, fmt.Errorf("service: get transaction: %w", err)
+	}
+	return txn, nil
+}
+
+func (s *ChargeService) resolveReplay(ctx context.Context, principal domain.Principal, record *domain.IdempotencyRecord, fingerprint string) (ChargeResult, error) {
+	if record == nil {
+		return ChargeResult{}, ErrIdempotencyInProgress
+	}
+	if record.Fingerprint != fingerprint {
+		return ChargeResult{}, ErrIdempotencyMismatch
+	}
+	if record.State != domain.IdempotencyCompleted {
+		return ChargeResult{}, ErrIdempotencyInProgress
+	}
+	txn, err := s.repo.GetTransactionByReferenceForMerchant(ctx, principal.MerchantID, record.Reference)
+	if err != nil {
+		return ChargeResult{}, fmt.Errorf("service: replay lookup: %w", err)
+	}
+	return ChargeResult{Transaction: txn, IdempotentReplay: true}, nil
+}
+
+type validatedCharge struct {
+	amountKobo        int64
+	currency          string
+	merchantReference *string
+	customerEmail     *string
+	customerName      *string
+	metadata          json.RawMessage
+}
+
+func validateChargeInput(in InitializeChargeInput) (validatedCharge, error) {
+	if in.AmountKobo <= 0 {
+		return validatedCharge{}, fmt.Errorf("%w: amount_kobo must be greater than zero", ErrValidation)
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(in.Currency))
+	if currency == "" {
+		currency = "NGN"
+	}
+	if currency != "NGN" {
+		return validatedCharge{}, fmt.Errorf("%w: currency must be NGN", ErrValidation)
+	}
+
+	email := strings.TrimSpace(in.CustomerEmail)
+	if email != "" && !validEmailShape(email) {
+		return validatedCharge{}, fmt.Errorf("%w: customer_email is invalid", ErrValidation)
+	}
+
+	metadata := in.Metadata
+	if len(metadata) > 0 {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(metadata, &obj); err != nil || obj == nil {
+			return validatedCharge{}, fmt.Errorf("%w: metadata must be a JSON object", ErrValidation)
+		}
+	} else {
+		metadata = json.RawMessage(`{}`)
+	}
+
+	return validatedCharge{
+		amountKobo:        in.AmountKobo,
+		currency:          currency,
+		merchantReference: emptyToNil(in.MerchantReference),
+		customerEmail:     emptyToNil(email),
+		customerName:      emptyToNil(in.CustomerName),
+		metadata:          metadata,
+	}, nil
+}
+
+func validEmailShape(email string) bool {
+	at := strings.Index(email, "@")
+	return at > 0 && at < len(email)-1 && !strings.Contains(email, " ")
+}
+
+func emptyToNil(s string) *string {
+	v := strings.TrimSpace(s)
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+func chargeFingerprint(req validatedCharge) string {
+	payload := struct {
+		AmountKobo        int64           `json:"amount_kobo"`
+		Currency          string          `json:"currency"`
+		MerchantReference string          `json:"merchant_reference,omitempty"`
+		CustomerEmail     string          `json:"customer_email,omitempty"`
+		CustomerName      string          `json:"customer_name,omitempty"`
+		Metadata          json.RawMessage `json:"metadata"`
+	}{
+		AmountKobo: req.amountKobo,
+		Currency:   req.currency,
+		Metadata:   req.metadata,
+	}
+	if req.merchantReference != nil {
+		payload.MerchantReference = *req.merchantReference
+	}
+	if req.customerEmail != nil {
+		payload.CustomerEmail = *req.customerEmail
+	}
+	if req.customerName != nil {
+		payload.CustomerName = *req.customerName
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func newTransactionReference() (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("service: generate reference: %w", err)
+	}
+	return "paywave_txn_" + hex.EncodeToString(b), nil
+}
+
+func (s *ChargeService) createCharge(ctx context.Context, principal domain.Principal, req validatedCharge) (ChargeResult, error) {
+	// A generated-reference collision is astronomically unlikely but
+	// cheap to retry; merchant_reference duplicates are terminal.
+	for attempt := 0; attempt < 3; attempt++ {
+		reference, err := newTransactionReference()
+		if err != nil {
+			return ChargeResult{}, err
+		}
+
+		vaReq := payment.VirtualAccountRequest{
+			Reference:         reference,
+			AmountKobo:        req.amountKobo,
+			Currency:          req.currency,
+			CustomerEmail:     strValue(req.customerEmail),
+			CustomerName:      strValue(req.customerName),
+			MerchantReference: strValue(req.merchantReference),
+		}
+		va, err := s.provider.CreateDynamicVirtualAccount(ctx, vaReq)
+		if err != nil {
+			return ChargeResult{}, fmt.Errorf("%w: %w", ErrProviderUnavailable, err)
+		}
+
+		providerName := s.provider.Name()
+		txn, err := s.repo.CreatePendingCharge(ctx, CreateChargeParams{
+			MerchantID:             principal.MerchantID,
+			Reference:              reference,
+			MerchantReference:      req.merchantReference,
+			AmountKobo:             req.amountKobo,
+			Currency:               req.currency,
+			Channel:                domain.ChannelVirtualAccount,
+			CustomerEmail:          req.customerEmail,
+			CustomerName:           req.customerName,
+			VirtualAccountNumber:   &va.AccountNumber,
+			VirtualAccountBankName: &va.BankName,
+			VirtualAccountName:     &va.AccountName,
+			Provider:               &providerName,
+			ProviderReference:      &va.ProviderReference,
+			Metadata:               req.metadata,
+		})
+		if err == nil {
+			return ChargeResult{Transaction: txn}, nil
+		}
+		switch {
+		case errors.Is(err, domain.ErrDuplicateMerchantReference):
+			return ChargeResult{}, ErrDuplicateMerchantReference
+		case errors.Is(err, domain.ErrDuplicateReference), errors.Is(err, domain.ErrDuplicateVirtualAccount):
+			continue
+		default:
+			return ChargeResult{}, fmt.Errorf("service: create charge: %w", err)
+		}
+	}
+	return ChargeResult{}, fmt.Errorf("%w: could not allocate a unique reference", ErrProviderUnavailable)
+}
+
+func strValue(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

@@ -1,0 +1,16 @@
+.shipstudio/
+
+# Secrets
+.env
+.env.local
+
+# Go build output / test artifacts
+/bin/
+/dist/
+*.out
+coverage/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/

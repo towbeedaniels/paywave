@@ -1,0 +1,466 @@
+openapi: 3.1.0
+info:
+  title: Paywave API
+  version: 1.0.0
+  description: |
+    Production-grade MVP payment gateway for the Nigerian market:
+    virtual accounts (pay-with-transfer), e-commerce charge
+    initialization, and HMAC-SHA512-signed merchant webhooks.
+
+    **Money:** all amounts are integer **kobo** (`amount_kobo`, int64).
+    ₦1 = 100 kobo. Floating point amounts are rejected.
+
+    **Auth:** merchant endpoints use `Authorization: Bearer sk_test_…`
+    (or `sk_live_…`). Keys are shown once at provisioning time.
+
+    **Idempotency:** send an `Idempotency-Key` header on charge
+    initialization. Replaying the same key with the same payload returns
+    the original charge (HTTP 200 instead of 201); the same key with a
+    different payload is a 409. Records live for 24 hours.
+
+    **Merchant webhooks:** when a virtual-account payment settles a
+    charge, Paywave POSTs a `charge.success` event (see `webhooks`
+    below) to the merchant's configured URL, signed with
+    `X-Gateway-Signature: hex(HMAC-SHA512(rawBody, webhook_secret))`.
+    Verify the signature over the exact raw bytes before trusting the
+    payload. Deliveries retry with database-backed backoff
+    (30s → 2m → 15m → 1h → 6h, max 5 attempts).
+  contact:
+    name: Paywave Engineering
+servers:
+  - url: http://localhost:8080
+    description: Local development
+security:
+  - ApiKeyAuth: []
+tags:
+  - name: Charges
+    description: Charge initialization and lookup
+  - name: Bank webhooks
+    description: Inbound bank (NIP) credit notifications — partner-signed, not merchant-authenticated
+  - name: Health
+    description: Liveness and readiness probes
+paths:
+  /v1/charges/initialize:
+    post:
+      tags: [Charges]
+      operationId: initializeCharge
+      summary: Initialize a charge and allocate a virtual account
+      description: |
+        Creates a `pending` transaction and a dynamic NUBAN virtual
+        account for it. The customer pays by transfer to the returned
+        account; an exact-amount credit settles the charge and triggers
+        the `charge.success` merchant webhook.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: |
+            Client-generated key (unique per merchant). Same key + same
+            payload replays the original result; same key + different
+            payload returns 409.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChargeInitializeRequest'}
+            examples:
+              basic:
+                summary: Basic pay-with-transfer charge
+                value:
+                  amount_kobo: 250000
+                  currency: NGN
+                  customer_email: ada@example.ng
+                  customer_name: Ada Obi
+                  merchant_reference: order-1741
+      responses:
+        '201':
+          description: Charge initialized (new transaction)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChargeEnvelope'}
+              example:
+                status: true
+                message: charge initialized
+                data:
+                  reference: paywave_txn_9f2c1ab4d8e04f2a71c3de90
+                  merchant_reference: order-1741
+                  amount_kobo: 250000
+                  currency: NGN
+                  status: pending
+                  channel: virtual_account
+                  customer_email: ada@example.ng
+                  customer_name: Ada Obi
+                  created_at: '2026-12-16T10:15:30Z'
+                  virtual_account:
+                    account_number: '0123456789'
+                    bank_name: Paywave Sandbox Bank
+                    account_name: Ada Obi
+                  provider_reference: sandbox_1a2b3c4d5e6f708192a3b4c5
+        '200':
+          description: Idempotent replay of a previous initialization
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChargeEnvelope'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/ProviderUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/transactions/{reference}:
+    get:
+      tags: [Charges]
+      operationId: getTransaction
+      summary: Fetch a transaction by reference
+      description: |
+        Merchant-scoped: a reference belonging to another merchant
+        returns 404, so references cannot be probed across merchants.
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          description: Gateway reference returned at initialization (e.g. `paywave_txn_…`)
+          schema: {type: string}
+      responses:
+        '200':
+          description: The transaction
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChargeEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /internal/webhooks/bank:
+    post:
+      tags: [Bank webhooks]
+      operationId: bankCreditWebhook
+      summary: Ingest a bank (NIP) credit notification
+      description: |
+        Partner-facing endpoint, **not** behind merchant API-key auth.
+        Authenticity is the `X-Bank-Signature` header:
+        `hex(HMAC-SHA512(rawBody, shared_secret))` over the exact raw
+        request bytes.
+
+        Every well-formed, correctly signed credit is acknowledged
+        with 200 — including duplicates, unmatched accounts and amount
+        mismatches — so the bank never retries money already recorded.
+        `session_id` is the dedupe key: replays return `duplicate`.
+        Exact-amount credits to a pending charge settle it (Dr provider
+        clearing / Cr merchant payable); mismatches and credits to
+        already-terminal charges are parked in suspense.
+      security: []
+      parameters:
+        - name: X-Bank-Signature
+          in: header
+          required: true
+          description: Hex-encoded HMAC-SHA512 of the raw request body
+          schema: {type: string, pattern: '^[0-9a-fA-F]{128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BankCreditRequest'}
+            example:
+              session_id: '000195260716101500123456789'
+              virtual_account_number: '0123456789'
+              amount_kobo: 250000
+              currency: NGN
+              narration: Transfer from ADA OBI
+      responses:
+        '200':
+          description: Credit recorded (see `data.status` for the outcome)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BankCreditAckEnvelope'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: liveness
+      summary: Liveness probe (does not check dependencies)
+      security: []
+      responses:
+        '200':
+          description: Process is up
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HealthEnvelope'}
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: readiness
+      summary: Readiness probe (PostgreSQL and Redis must both answer)
+      security: []
+      responses:
+        '200':
+          description: Ready to serve traffic
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReadinessEnvelope'}
+        '503':
+          description: A dependency is unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReadinessEnvelope'}
+webhooks:
+  chargeSuccess:
+    post:
+      operationId: chargeSuccessWebhook
+      summary: charge.success — a virtual-account payment settled a charge
+      description: |
+        Sent by Paywave to the merchant's configured webhook URL.
+        Signed `X-Gateway-Signature: hex(HMAC-SHA512(rawBody,
+        webhook_secret))`. Non-2xx responses are retried with backoff
+        (30s → 2m → 15m → 1h → 6h, max 5 attempts); treat the event as
+        at-least-once and dedupe on `data.reference`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChargeSuccessEvent'}
+            example:
+              event: charge.success
+              data:
+                reference: paywave_txn_9f2c1ab4d8e04f2a71c3de90
+                merchant_reference: order-1741
+                amount_kobo: 250000
+                currency: NGN
+                status: success
+                channel: virtual_account
+                customer_email: ada@example.ng
+                paid_at: '2026-12-16T10:21:04Z'
+      responses:
+        '2XX':
+          description: Receiver accepts the event (any 2xx)
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: 'sk_test_… / sk_live_… API key'
+      description: Merchant API key issued by the seed/provisioning CLI (`sk_test_` sandbox, `sk_live_` production)
+  schemas:
+    ChargeInitializeRequest:
+      type: object
+      additionalProperties: false
+      required: [amount_kobo]
+      properties:
+        amount_kobo:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Amount in kobo (₦1 = 100). Must be a positive integer; floats are rejected.
+        currency:
+          type: string
+          enum: [NGN]
+          default: NGN
+        merchant_reference:
+          type: string
+          description: Merchant's own reference (e.g. order id). Unique per merchant; reuse returns 409.
+        customer_email:
+          type: string
+          format: email
+        customer_name:
+          type: string
+        metadata:
+          type: object
+          description: Free-form JSON object stored with the transaction and echoed nowhere by default.
+          additionalProperties: true
+    VirtualAccount:
+      type: object
+      required: [account_number]
+      properties:
+        account_number:
+          type: string
+          pattern: '^\d{10}$'
+          description: 10-digit NUBAN account number to receive the transfer
+        bank_name:
+          type: [string, 'null']
+        account_name:
+          type: [string, 'null']
+    Charge:
+      type: object
+      required: [reference, amount_kobo, currency, status, channel, created_at]
+      properties:
+        reference:
+          type: string
+          description: Gateway transaction reference (`paywave_txn_…`)
+        merchant_reference:
+          type: [string, 'null']
+        amount_kobo:
+          type: integer
+          format: int64
+        fee_kobo:
+          type: integer
+          format: int64
+          description: Gateway fee taken at settlement (merchant's fee_bps applied to amount_kobo); 0 while pending
+        currency:
+          type: string
+          enum: [NGN]
+        status:
+          type: string
+          enum: [pending, success, failed, abandoned, expired]
+        channel:
+          type: string
+          enum: [virtual_account, card, bank_transfer]
+        customer_email:
+          type: [string, 'null']
+        customer_name:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        virtual_account:
+          description: Present when a virtual account has been allocated for this charge
+          $ref: '#/components/schemas/VirtualAccount'
+        provider_reference:
+          type: string
+          description: Provider-side reference for the virtual account allocation
+    BankCreditRequest:
+      type: object
+      required: [session_id, virtual_account_number, amount_kobo]
+      properties:
+        session_id:
+          type: string
+          description: NIP session id; the dedupe key. Replays return status `duplicate`.
+        virtual_account_number:
+          type: string
+          pattern: '^\d{10}$'
+        amount_kobo:
+          type: integer
+          format: int64
+          minimum: 1
+        currency:
+          type: string
+          enum: [NGN]
+          default: NGN
+        narration:
+          type: string
+    BankCreditAck:
+      type: object
+      required: [status, amount_kobo, session_id]
+      properties:
+        status:
+          type: string
+          enum: [processed, duplicate, unmatched, mismatch, already_paid]
+          description: |
+            `processed` = settled a pending charge; `duplicate` =
+            session already recorded; `unmatched` = unknown virtual
+            account; `mismatch` = amount differs from a pending charge
+            (parked in suspense); `already_paid` = charge already
+            terminal (parked in suspense).
+        amount_kobo:
+          type: integer
+          format: int64
+          description: Amount received on the bank credit
+        session_id:
+          type: string
+        reference:
+          type: string
+          description: Matched gateway transaction reference, when one matched
+        expected_kobo:
+          type: integer
+          format: int64
+          description: Charge amount the credit was matched against, on mismatch/already_paid
+    ChargeSuccessEvent:
+      type: object
+      required: [event, data]
+      properties:
+        event:
+          type: string
+          const: charge.success
+        data:
+          type: object
+          required: [reference, amount_kobo, currency, status, channel, paid_at]
+          properties:
+            reference: {type: string}
+            merchant_reference: {type: [string, 'null']}
+            amount_kobo: {type: integer, format: int64}
+            fee_kobo: {type: integer, format: int64, description: 'Gateway fee taken; merchant was credited amount_kobo - fee_kobo'}
+            currency: {type: string, enum: [NGN]}
+            status: {type: string, const: success}
+            channel: {type: string, enum: [virtual_account, card, bank_transfer]}
+            customer_email: {type: [string, 'null']}
+            paid_at: {type: string, format: date-time}
+    ChargeEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean, enum: [true]}
+        message: {type: string, example: charge initialized}
+        data: {$ref: '#/components/schemas/Charge'}
+    BankCreditAckEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean, enum: [true]}
+        message: {type: string, example: ok}
+        data: {$ref: '#/components/schemas/BankCreditAck'}
+    HealthEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean, enum: [true]}
+        message: {type: string, example: ok}
+        data:
+          type: object
+          required: [status]
+          properties:
+            status: {type: string, enum: [ok]}
+    ReadinessEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean}
+        message: {type: string}
+        data:
+          type: object
+          required: [postgres, redis]
+          properties:
+            postgres: {type: string, enum: [up, down]}
+            redis: {type: string, enum: [up, down]}
+    ErrorEnvelope:
+      type: object
+      required: [status, message]
+      properties:
+        status: {type: boolean, enum: [false]}
+        message: {type: string}
+  responses:
+    BadRequest:
+      description: Invalid JSON body or failed validation
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {status: false, message: invalid charge request}
+    Unauthorized:
+      description: Missing/invalid API key, or invalid provider signature on the bank webhook
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {status: false, message: missing or invalid API key}
+    NotFound:
+      description: Transaction not found (or not owned by the calling merchant)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {status: false, message: transaction not found}
+    Conflict:
+      description: Duplicate merchant_reference, or idempotency key reused with a different/in-progress request
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {status: false, message: merchant_reference already used for this merchant}
+    ProviderUnavailable:
+      description: The payment provider could not allocate a virtual account; safe to retry
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {status: false, message: payment provider unavailable}
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {status: false, message: internal error}
