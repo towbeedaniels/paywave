@@ -18,6 +18,7 @@ import (
 type fakeChargeService struct {
 	result         service.ChargeResult
 	captureResult  domain.CaptureCardChargeResult
+	listResult     []domain.Transaction
 	err            error
 	txn            domain.Transaction
 	lastIn         service.InitializeChargeInput
@@ -45,6 +46,13 @@ func (f *fakeChargeService) CaptureCardCharge(_ context.Context, _ domain.Princi
 		return domain.CaptureCardChargeResult{}, f.err
 	}
 	return f.captureResult, nil
+}
+
+func (f *fakeChargeService) ListTransactions(_ context.Context, _ domain.Principal, limit, offset int) ([]domain.Transaction, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.listResult, nil
 }
 
 func strPtr(s string) *string { return &s }
@@ -231,6 +239,47 @@ func TestCaptureCardChargeHandler(t *testing.T) {
 	reqNoPrincipal := httptest.NewRequest(http.MethodPost, "/v1/charges/paywave_txn_abc/capture", nil)
 	rec = httptest.NewRecorder()
 	h.CaptureCardCharge(rec, reqNoPrincipal)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no principal status = %d, want 401", rec.Code)
+	}
+}
+
+func TestListTransactionsHandler(t *testing.T) {
+	txn := domain.Transaction{
+		ID:         "txn-1",
+		Reference:  "paywave_txn_abc",
+		AmountKobo: 250000,
+		Currency:   "NGN",
+		Status:     domain.TransactionSuccess,
+		Channel:    domain.ChannelVirtualAccount,
+	}
+	fake := &fakeChargeService{listResult: []domain.Transaction{txn}}
+	h := NewChargeHandler(fake, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/transactions?limit=10&offset=0", nil)
+	req = withPrincipal(req)
+	rec := httptest.NewRecorder()
+	h.ListTransactions(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	data := decodeBody(t, rec)["data"].(map[string]any)
+	txns := data["transactions"].([]any)
+	if len(txns) != 1 {
+		t.Fatalf("transactions len = %d, want 1", len(txns))
+	}
+	if data["limit"] != float64(10) {
+		t.Errorf("limit = %v, want 10", data["limit"])
+	}
+	if data["offset"] != float64(0) {
+		t.Errorf("offset = %v, want 0", data["offset"])
+	}
+
+	// No principal.
+	req = httptest.NewRequest(http.MethodGet, "/v1/transactions", nil)
+	rec = httptest.NewRecorder()
+	h.ListTransactions(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no principal status = %d, want 401", rec.Code)
 	}

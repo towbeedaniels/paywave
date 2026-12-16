@@ -116,6 +116,7 @@ func run(ctx context.Context) error {
 		r.Group(func(r chi.Router) {
 			r.Use(authMiddleware)
 			r.Post("/charges/initialize", charges.Initialize)
+			r.Get("/transactions", charges.ListTransactions)
 			r.Get("/transactions/{reference}", charges.GetTransaction)
 			r.Post("/charges/{reference}/capture", charges.CaptureCardCharge)
 			r.Get("/me", self.GetProfile)

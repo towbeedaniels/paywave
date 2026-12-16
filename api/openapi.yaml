@@ -130,6 +130,46 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/transactions:
+    get:
+      tags: [Charges]
+      operationId: listTransactions
+      summary: List the authenticated merchant's transactions
+      description: |
+        Returns the merchant's own transactions, newest first, with
+        optional `limit` (max 100, default 50) and `offset` pagination
+        query parameters.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: List of transactions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message, data]
+                properties:
+                  status: {type: boolean, enum: [true]}
+                  message: {type: string, example: ok}
+                  data:
+                    type: object
+                    required: [transactions, limit, offset]
+                    properties:
+                      transactions:
+                        type: array
+                        items: {$ref: '#/components/schemas/Charge'}
+                      limit: {type: integer}
+                      offset: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /v1/charges/{reference}/capture:
     post:
       tags: [Charges]

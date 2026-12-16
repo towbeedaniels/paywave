@@ -38,6 +38,7 @@ type TransactionRepository interface {
 	GetTransactionByReferenceForMerchant(ctx context.Context, merchantID, reference string) (domain.Transaction, error)
 	GetTransactionByReference(ctx context.Context, reference string) (domain.Transaction, error)
 	CaptureCardCharge(ctx context.Context, reference, merchantID string) (domain.CaptureCardChargeResult, error)
+	ListTransactionsByMerchant(ctx context.Context, merchantID string, limit, offset int) ([]domain.Transaction, error)
 }
 
 // CreateChargeParams aliases the domain params so the Postgres
@@ -201,6 +202,29 @@ func (s *ChargeService) CaptureCardCharge(ctx context.Context, principal domain.
 
 	return result, nil
 }
+
+// ListTransactions returns the authenticated merchant's transactions,
+// newest first, with optional limit/offset pagination.
+func (s *ChargeService) ListTransactions(ctx context.Context, principal domain.Principal, limit, offset int) ([]domain.Transaction, error) {
+	if principal.MerchantID == "" {
+		return nil, fmt.Errorf("%w: unauthenticated", ErrValidation)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	txns, err := s.repo.ListTransactionsByMerchant(ctx, principal.MerchantID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("service: list transactions: %w", err)
+	}
+	return txns, nil
+}
+
 func (s *ChargeService) resolveReplay(ctx context.Context, principal domain.Principal, record *domain.IdempotencyRecord, fingerprint string) (ChargeResult, error) {
 	if record == nil {
 		return ChargeResult{}, ErrIdempotencyInProgress

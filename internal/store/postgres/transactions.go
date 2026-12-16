@@ -100,6 +100,36 @@ func (r *Repository) GetTransactionByReference(ctx context.Context, reference st
 	return txn, nil
 }
 
+// ListTransactionsByMerchant returns a merchant's transactions, newest
+// first, with optional limit/offset pagination.
+func (r *Repository) ListTransactionsByMerchant(ctx context.Context, merchantID string, limit, offset int) ([]domain.Transaction, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+transactionColumns+`
+		 FROM transactions
+		 WHERE merchant_id = $1
+		 ORDER BY created_at DESC
+		 LIMIT $2 OFFSET $3`,
+		merchantID, limit, offset,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list transactions: %w", err)
+	}
+	defer rows.Close()
+
+	var txns []domain.Transaction
+	for rows.Next() {
+		txn, err := scanTransaction(rows)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: scan transaction: %w", err)
+		}
+		txns = append(txns, txn)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: list transactions: %w", err)
+	}
+	return txns, nil
+}
+
 // mapUniqueViolation translates a Postgres 23505 into a domain sentinel
 // by constraint/index name; other errors pass through untouched.
 func mapUniqueViolation(err error) error {

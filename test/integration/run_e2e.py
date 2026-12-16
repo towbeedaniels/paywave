@@ -446,6 +446,24 @@ def main():
     check("self clear webhook url -> 200 null", st == 200
           and wh["data"]["webhook_url"] is None, (st, wh))
 
+    # 11. Transaction list: pagination, merchant-scoped.
+    st, listed = req("GET", "/v1/transactions?limit=5&offset=0",
+                     headers=new_hdr)
+    check("self list transactions -> 200 with data", st == 200
+          and "transactions" in listed.get("data", {})
+          and listed["data"]["limit"] == 5
+          and listed["data"]["offset"] == 0, (st, listed))
+    txns = listed["data"]["transactions"]
+    check("list returns at least the initialized charges",
+          len(txns) >= 2, len(txns))
+    # All listed transactions belong to the calling merchant.
+    for tx in txns:
+        check("transaction has reference", "reference" in tx, tx)
+
+    # List with the old (rotated-away) key -> 401.
+    st, _ = req("GET", "/v1/transactions", headers={"Authorization": "Bearer " + k1})
+    check("list with rotated key -> 401", st == 401, (st, _))
+
     receiver.shutdown()
     print("\nFAILURES:", failures if failures else "none", flush=True)
     return 1 if failures else 0

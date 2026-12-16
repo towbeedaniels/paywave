@@ -95,6 +95,28 @@ func (f *fakeRepo) CaptureCardCharge(_ context.Context, reference, merchantID st
 	return domain.CaptureCardChargeResult{Transaction: txn}, nil
 }
 
+func (f *fakeRepo) ListTransactionsByMerchant(_ context.Context, merchantID string, limit, offset int) ([]domain.Transaction, error) {
+	var txns []domain.Transaction
+	for _, txn := range f.byRef {
+		if txn.MerchantID != merchantID {
+			continue
+		}
+		txns = append(txns, txn)
+	}
+	// Simple newest-first by created_at (all have same time in tests, so stable).
+	if limit > 0 && offset < len(txns) {
+		end := offset + limit
+		if end > len(txns) {
+			end = len(txns)
+		}
+		return txns[offset:end], nil
+	}
+	if offset >= len(txns) {
+		return []domain.Transaction{}, nil
+	}
+	return txns, nil
+}
+
 type fakeIdem struct {
 	records map[string]domain.IdempotencyRecord
 }

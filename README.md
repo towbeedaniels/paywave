@@ -66,6 +66,8 @@ and the module-by-module build order.
 - [x] Merchant self-serve — `GET /v1/me` (profile, secret omitted),
       `POST /v1/me/api-keys` (rotate key, revokes old ones), `PATCH /v1/me/webhook-url`
       (set/clear webhook URL), all behind the merchant's own Bearer API key
+- [x] Transaction list — `GET /v1/transactions?limit=&offset=` returns the
+      merchant's transactions newest first with pagination
 
 ## Run it (infrastructure)
 

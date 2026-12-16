@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
@@ -19,6 +20,7 @@ type ChargeService interface {
 	InitializeCharge(ctx context.Context, principal domain.Principal, in service.InitializeChargeInput) (service.ChargeResult, error)
 	GetTransaction(ctx context.Context, principal domain.Principal, reference string) (domain.Transaction, error)
 	CaptureCardCharge(ctx context.Context, principal domain.Principal, reference string) (domain.CaptureCardChargeResult, error)
+	ListTransactions(ctx context.Context, principal domain.Principal, limit, offset int) ([]domain.Transaction, error)
 }
 
 // ChargeHandler serves POST /v1/charges/initialize and
@@ -126,6 +128,45 @@ func (h *ChargeHandler) CaptureCardCharge(w http.ResponseWriter, r *http.Request
 	}
 
 	httpx.Success(w, http.StatusOK, "card charge captured", chargeResponse(result.Transaction))
+}
+
+// ListTransactions handles GET /v1/transactions. Returns the merchant's
+// transactions newest first, with optional limit/offset pagination.
+func (h *ChargeHandler) ListTransactions(w http.ResponseWriter, r *http.Request) {
+	principal, ok := domain.PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusUnauthorized, "missing or invalid API key")
+		return
+	}
+
+	limit := 50
+	offset := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+
+	txns, err := h.charges.ListTransactions(r.Context(), principal, limit, offset)
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+
+	data := make([]map[string]any, len(txns))
+	for i, txn := range txns {
+		data[i] = chargeResponse(txn)
+	}
+	httpx.Success(w, http.StatusOK, "ok", map[string]any{
+		"transactions": data,
+		"limit":        limit,
+		"offset":       offset,
+	})
 }
 
 func (h *ChargeHandler) writeServiceError(w http.ResponseWriter, err error) {
