@@ -43,6 +43,11 @@ type initializeChargeRequest struct {
 	CustomerEmail     string          `json:"customer_email"`
 	CustomerName      string          `json:"customer_name"`
 	Metadata          json.RawMessage `json:"metadata"`
+	Channel           string          `json:"channel"`
+	CardNumber        string          `json:"card_number"`
+	CardExpiryMonth   int             `json:"card_expiry_month"`
+	CardExpiryYear    int             `json:"card_expiry_year"`
+	CardCVV           string          `json:"card_cvv"`
 }
 
 // Initialize handles POST /v1/charges/initialize.
@@ -69,6 +74,11 @@ func (h *ChargeHandler) Initialize(w http.ResponseWriter, r *http.Request) {
 		CustomerName:      req.CustomerName,
 		Metadata:          req.Metadata,
 		IdempotencyKey:    r.Header.Get("Idempotency-Key"),
+		Channel:           req.Channel,
+		CardNumber:        req.CardNumber,
+		CardExpiryMonth:   req.CardExpiryMonth,
+		CardExpiryYear:    req.CardExpiryYear,
+		CardCVV:           req.CardCVV,
 	})
 	if err != nil {
 		h.writeServiceError(w, err)
@@ -137,6 +147,13 @@ func chargeResponse(t domain.Transaction) map[string]any {
 			"account_number": *t.VirtualAccountNumber,
 			"bank_name":      strOrNil(t.VirtualAccountBankName),
 			"account_name":   strOrNil(t.VirtualAccountName),
+		}
+	}
+	if t.HasCard() {
+		data["card"] = map[string]any{
+			"last4":        *t.CardLast4,
+			"expiry_month": *t.CardExpiryMonth,
+			"expiry_year":  *t.CardExpiryYear,
 		}
 	}
 	if t.ProviderReference != nil {

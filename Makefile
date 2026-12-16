@@ -29,7 +29,8 @@ ps: ## Show container status
 
 migrate-up: ## Apply SQL migrations inside the Postgres container (in order)
 	docker compose exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -f /migrations/001_init_schema.sql && \
-	docker compose exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -f /migrations/002_fees.sql
+	docker compose exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -f /migrations/002_fees.sql && \
+	docker compose exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -v ON_ERROR_STOP=1 -f /migrations/003_card_channels.sql
 
 migrate-status: ## List tables created by the migration
 	docker compose exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -c "\dt"

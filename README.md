@@ -54,6 +54,12 @@ and the module-by-module build order.
       shared `ADMIN_API_KEY` Bearer credential (503 when unset so
       provisioning stays seed-CLI-only until configured); reuses the
       same repository and key generation as the seed CLI
+- [x] Merchant suspend/reactivate — `PATCH /v1/admin/merchants/{id}/status`
+      (active/suspended; suspended keys rejected by auth at 401; transactions
+      and ledger untouched)
+- [x] Card channel — `POST /v1/charges/initialize` accepts `channel: card`
+      with card_number/expiry/cvv; Luhn validation, full PAN never stored
+      (last4 only), pending transaction with no virtual account, no provider call
 
 ## Run it (infrastructure)
 

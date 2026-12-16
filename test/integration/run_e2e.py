@@ -185,6 +185,7 @@ def main():
                  "-c", f"CREATE DATABASE {DB_NAME}")
     compose_psql(DB_NAME, "-q", "-f", "/migrations/001_init_schema.sql")
     compose_psql(DB_NAME, "-q", "-f", "/migrations/002_fees.sql")
+    compose_psql(DB_NAME, "-q", "-f", "/migrations/003_card_channels.sql")
 
     pg_port = compose_port("postgres", 5432)
     redis_port = compose_port("redis", 6379)
@@ -337,6 +338,41 @@ def main():
     st, unk = req("PATCH", "/v1/admin/merchants/22222222-2222-4222-8222-222222222222/status",
                   {"status": "suspended"}, adm)
     check("suspend unknown merchant -> 404", st == 404, (st, unk))
+
+    # 8. Card charge: pending, card details (last4 only), no VA, no provider call.
+    k4, _s4 = seed("e2e-card@example.ng", ok_url, db_url)
+    st, init4 = req("POST", "/v1/charges/initialize",
+                    {"amount_kobo": 100000, "channel": "card",
+                     "card_number": "4111111111111111",
+                     "card_expiry_month": 12, "card_expiry_year": 2030,
+                     "card_cvv": "123",
+                     "customer_email": "buyer@example.ng",
+                     "merchant_reference": "e2e-order-card"},
+                    {"Authorization": "Bearer " + k4})
+    d4 = init4.get("data", {})
+    check("card charge -> 201 pending, no VA, card last4",
+          st == 201 and d4.get("status") == "pending"
+          and d4.get("channel") == "card"
+          and d4.get("virtual_account") is None
+          and d4.get("card", {}).get("last4") == "1111"
+          and d4.get("card", {}).get("expiry_month") == 12
+          and d4.get("card", {}).get("expiry_year") == 2030, (st, init4))
+    ref4 = d4.get("reference", "")
+    st, got4 = req("GET", f"/v1/transactions/{ref4}",
+                   headers={"Authorization": "Bearer " + k4})
+    check("card GET -> pending, card last4 persisted", st == 200
+          and got4["data"]["status"] == "pending"
+          and got4["data"]["channel"] == "card"
+          and got4["data"].get("card", {}).get("last4") == "1111", (st, got4))
+
+    # Card charge validation: bad PAN (fails Luhn) -> 400.
+    st, bad_card = req("POST", "/v1/charges/initialize",
+                       {"amount_kobo": 5000, "channel": "card",
+                        "card_number": "4111111111111112",
+                        "card_expiry_month": 12, "card_expiry_year": 2030,
+                        "card_cvv": "123"},
+                       {"Authorization": "Bearer " + k4})
+    check("card bad PAN -> 400", st == 400, (st, bad_card))
 
     # 9. Ledger sanity in SQL: every journal balanced, suspense funded.
     unbalanced = compose_psql(DB_NAME, "-tAc",

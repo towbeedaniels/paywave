@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"paywave/internal/domain"
 	"paywave/internal/payment"
@@ -43,6 +44,9 @@ func (f *fakeRepo) CreatePendingCharge(_ context.Context, p CreateChargeParams) 
 		VirtualAccountName:     p.VirtualAccountName,
 		Provider:               p.Provider,
 		ProviderReference:      p.ProviderReference,
+		CardLast4:              p.CardLast4,
+		CardExpiryMonth:        p.CardExpiryMonth,
+		CardExpiryYear:         p.CardExpiryYear,
 		Metadata:               p.Metadata,
 	}
 	if f.byRef == nil {
@@ -187,6 +191,42 @@ func TestInitializeChargeValidation(t *testing.T) {
 		{"bad email", func(in *InitializeChargeInput) { in.CustomerEmail = "not-an-email" }},
 		{"metadata array", func(in *InitializeChargeInput) { in.Metadata = []byte(`[1,2]`) }},
 		{"metadata garbage", func(in *InitializeChargeInput) { in.Metadata = []byte(`{`) }},
+		{"card missing number", func(in *InitializeChargeInput) { in.Channel = "card" }},
+		{"card invalid PAN", func(in *InitializeChargeInput) { in.Channel = "card"; in.CardNumber = "4111111111111112" }},
+		{"card PAN too short", func(in *InitializeChargeInput) { in.Channel = "card"; in.CardNumber = "411111" }},
+		{"card missing expiry month", func(in *InitializeChargeInput) { in.Channel = "card"; in.CardNumber = "4111111111111111" }},
+		{"card missing expiry year", func(in *InitializeChargeInput) {
+			in.Channel = "card"
+			in.CardNumber = "4111111111111111"
+			in.CardExpiryMonth = 12
+		}},
+		{"card expired year", func(in *InitializeChargeInput) {
+			in.Channel = "card"
+			in.CardNumber = "4111111111111111"
+			in.CardExpiryMonth = 1
+			in.CardExpiryYear = 2020
+		}},
+		{"card expired month", func(in *InitializeChargeInput) {
+			in.Channel = "card"
+			in.CardNumber = "4111111111111111"
+			now := time.Now().UTC()
+			in.CardExpiryMonth = int(now.Month())
+			in.CardExpiryYear = now.Year()
+			if in.CardExpiryMonth == 1 {
+				in.CardExpiryMonth = 12
+				in.CardExpiryYear = now.Year() - 1
+			} else {
+				in.CardExpiryMonth--
+			}
+		}},
+		{"card bad cvv", func(in *InitializeChargeInput) {
+			in.Channel = "card"
+			in.CardNumber = "4111111111111111"
+			in.CardExpiryMonth = 12
+			in.CardExpiryYear = 2030
+			in.CardCVV = "ab"
+		}},
+		{"bad channel", func(in *InitializeChargeInput) { in.Channel = "paypal" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +251,84 @@ func TestInitializeChargeValidation(t *testing.T) {
 			t.Errorf("currency = %q, want NGN", result.Transaction.Currency)
 		}
 	})
+}
+
+func TestInitializeChargeCard(t *testing.T) {
+	svc, repo, prov, _ := newTestService(t)
+
+	in := validInput()
+	in.Channel = "card"
+	in.CardNumber = "4111111111111111" // Visa test PAN, Luhn-valid
+	in.CardExpiryMonth = 12
+	in.CardExpiryYear = 2030
+	in.CardCVV = "123"
+
+	result, err := svc.InitializeCharge(context.Background(), testPrincipal, in)
+	if err != nil {
+		t.Fatalf("InitializeCharge(card): %v", err)
+	}
+	txn := result.Transaction
+	if txn.Channel != domain.ChannelCard {
+		t.Errorf("channel = %q, want card", txn.Channel)
+	}
+	if txn.Status != domain.TransactionPending {
+		t.Errorf("status = %q, want pending", txn.Status)
+	}
+	if txn.HasVirtualAccount() {
+		t.Errorf("card charge should not have a virtual account: %v", txn.VirtualAccountNumber)
+	}
+	if !txn.HasCard() {
+		t.Error("card charge missing card details")
+	}
+	if txn.CardLast4 == nil || *txn.CardLast4 != "1111" {
+		t.Errorf("card last4 = %v, want 1111", txn.CardLast4)
+	}
+	if txn.CardExpiryMonth == nil || *txn.CardExpiryMonth != 12 {
+		t.Errorf("expiry month = %v, want 12", txn.CardExpiryMonth)
+	}
+	if txn.CardExpiryYear == nil || *txn.CardExpiryYear != 2030 {
+		t.Errorf("expiry year = %v, want 2030", txn.CardExpiryYear)
+	}
+	// No provider call for card charges (no VA allocation).
+	if prov.calls != 0 {
+		t.Errorf("provider calls = %d, want 0 for card charges", prov.calls)
+	}
+	if repo.lastParams.CardLast4 == nil || *repo.lastParams.CardLast4 != "1111" {
+		t.Errorf("repo card_last4 = %v, want 1111", repo.lastParams.CardLast4)
+	}
+	if result.IdempotentReplay {
+		t.Error("first call marked as replay")
+	}
+}
+
+func TestInitializeChargeCardRejectsStoredPAN(t *testing.T) {
+	// The full PAN must not round-trip into the transaction record —
+	// only last4 persists.
+	svc, repo, _, _ := newTestService(t)
+	in := validInput()
+	in.Channel = "card"
+	in.CardNumber = "5555555555554444" // Mastercard test PAN, Luhn-valid
+	in.CardExpiryMonth = 6
+	in.CardExpiryYear = 2031
+	in.CardCVV = "456"
+
+	result, err := svc.InitializeCharge(context.Background(), testPrincipal, in)
+	if err != nil {
+		t.Fatalf("InitializeCharge(card): %v", err)
+	}
+	if result.Transaction.CardLast4 == nil || *result.Transaction.CardLast4 != "4444" {
+		t.Errorf("card last4 = %v, want 4444", result.Transaction.CardLast4)
+	}
+	if repo.lastParams.CardLast4 == nil || *repo.lastParams.CardLast4 != "4444" {
+		t.Errorf("repo card_last4 = %v, want 4444", repo.lastParams.CardLast4)
+	}
+	// Confirm full PAN never appears anywhere — only last4 persists.
+	if result.Transaction.CardLast4 != nil && *result.Transaction.CardLast4 == "5555555555554444" {
+		t.Error("full PAN leaked into transaction card_last4")
+	}
+	if repo.lastParams.CardLast4 != nil && *repo.lastParams.CardLast4 == "5555555555554444" {
+		t.Error("full PAN leaked into repo card_last4")
+	}
 }
 
 func TestInitializeChargeIdempotentReplay(t *testing.T) {

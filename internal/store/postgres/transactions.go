@@ -17,6 +17,7 @@ const transactionColumns = `id, merchant_id, reference, merchant_reference,
 	amount_kobo, currency, status, channel, customer_email, customer_name,
 	virtual_account_number, virtual_account_bank_name, virtual_account_name,
 	provider, provider_reference, paid_at, failure_reason, metadata,
+	card_last4, card_expiry_month, card_expiry_year,
 	created_at, updated_at, fee_kobo`
 
 // CreatePendingCharge inserts a pending transaction. Unique violations
@@ -34,8 +35,9 @@ func (r *Repository) CreatePendingCharge(ctx context.Context, params domain.Crea
 			merchant_id, reference, merchant_reference, amount_kobo, currency,
 			status, channel, customer_email, customer_name,
 			virtual_account_number, virtual_account_bank_name, virtual_account_name,
-			provider, provider_reference, metadata)
-		 VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+			provider, provider_reference, metadata,
+			card_last4, card_expiry_month, card_expiry_year)
+		 VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17)
 		 RETURNING `+transactionColumns,
 		params.MerchantID,
 		params.Reference,
@@ -51,6 +53,9 @@ func (r *Repository) CreatePendingCharge(ctx context.Context, params domain.Crea
 		params.Provider,
 		params.ProviderReference,
 		string(metadata),
+		params.CardLast4,
+		params.CardExpiryMonth,
+		params.CardExpiryYear,
 	))
 	if err != nil {
 		return domain.Transaction{}, fmt.Errorf("postgres: insert transaction: %w", mapUniqueViolation(err))
@@ -124,6 +129,7 @@ func scanTransaction(row transactionScanner) (domain.Transaction, error) {
 		&t.CustomerEmail, &t.CustomerName,
 		&t.VirtualAccountNumber, &t.VirtualAccountBankName, &t.VirtualAccountName,
 		&t.Provider, &t.ProviderReference, &t.PaidAt, &t.FailureReason, &t.Metadata,
+		&t.CardLast4, &t.CardExpiryMonth, &t.CardExpiryYear,
 		&t.CreatedAt, &t.UpdatedAt, &t.FeeKobo,
 	)
 	if err != nil {

@@ -59,6 +59,18 @@ type InitializeChargeInput struct {
 	CustomerName      string
 	Metadata          json.RawMessage
 	IdempotencyKey    string
+
+	// Channel selects the payment rail: "virtual_account" (default) or
+	// "card". Card charges do not allocate a virtual account.
+	Channel string
+
+	// Card details, required when Channel == "card". The full PAN is
+	// validated at request time then discarded; only the last 4 digits
+	// are persisted.
+	CardNumber      string
+	CardExpiryMonth int
+	CardExpiryYear  int
+	CardCVV         string
 }
 
 // ChargeResult is a created (or replayed) pending charge.
@@ -180,10 +192,15 @@ func (s *ChargeService) resolveReplay(ctx context.Context, principal domain.Prin
 type validatedCharge struct {
 	amountKobo        int64
 	currency          string
+	channel           string
 	merchantReference *string
 	customerEmail     *string
 	customerName      *string
 	metadata          json.RawMessage
+
+	cardLast4       string
+	cardExpiryMonth int
+	cardExpiryYear  int
 }
 
 func validateChargeInput(in InitializeChargeInput) (validatedCharge, error) {
@@ -197,6 +214,14 @@ func validateChargeInput(in InitializeChargeInput) (validatedCharge, error) {
 	}
 	if currency != "NGN" {
 		return validatedCharge{}, fmt.Errorf("%w: currency must be NGN", ErrValidation)
+	}
+
+	channel := strings.ToLower(strings.TrimSpace(in.Channel))
+	if channel == "" {
+		channel = string(domain.ChannelVirtualAccount)
+	}
+	if channel != string(domain.ChannelVirtualAccount) && channel != string(domain.ChannelCard) {
+		return validatedCharge{}, fmt.Errorf("%w: channel must be virtual_account or card", ErrValidation)
 	}
 
 	email := strings.TrimSpace(in.CustomerEmail)
@@ -214,14 +239,86 @@ func validateChargeInput(in InitializeChargeInput) (validatedCharge, error) {
 		metadata = json.RawMessage(`{}`)
 	}
 
+	var cardLast4 string
+	var cardExpiryMonth, cardExpiryYear int
+	if channel == string(domain.ChannelCard) {
+		// Card rail: validate PAN, expiry, CVV at request time. Full PAN
+		// is never persisted — only last4.
+		cardNumber := strings.TrimSpace(in.CardNumber)
+		if cardNumber == "" {
+			return validatedCharge{}, fmt.Errorf("%w: card_number is required for card charges", ErrValidation)
+		}
+		if !luhnValid(cardNumber) {
+			return validatedCharge{}, fmt.Errorf("%w: card_number is invalid", ErrValidation)
+		}
+		cardLast4 = cardNumber[len(cardNumber)-4:]
+
+		if in.CardExpiryMonth < 1 || in.CardExpiryMonth > 12 {
+			return validatedCharge{}, fmt.Errorf("%w: card_expiry_month must be between 1 and 12", ErrValidation)
+		}
+		now := time.Now().UTC()
+		if in.CardExpiryYear < now.Year() ||
+			(in.CardExpiryYear == now.Year() && in.CardExpiryMonth < int(now.Month())) {
+			return validatedCharge{}, fmt.Errorf("%w: card has expired", ErrValidation)
+		}
+		cardExpiryMonth = in.CardExpiryMonth
+		cardExpiryYear = in.CardExpiryYear
+
+		cvv := strings.TrimSpace(in.CardCVV)
+		if len(cvv) < 3 || len(cvv) > 4 || !isAllDigits(cvv) {
+			return validatedCharge{}, fmt.Errorf("%w: card_cvv must be 3 or 4 digits", ErrValidation)
+		}
+	}
+
 	return validatedCharge{
 		amountKobo:        in.AmountKobo,
 		currency:          currency,
+		channel:           channel,
 		merchantReference: emptyToNil(in.MerchantReference),
 		customerEmail:     emptyToNil(email),
 		customerName:      emptyToNil(in.CustomerName),
 		metadata:          metadata,
+		cardLast4:         cardLast4,
+		cardExpiryMonth:   cardExpiryMonth,
+		cardExpiryYear:    cardExpiryYear,
 	}, nil
+}
+
+// luhnValid runs the Luhn algorithm over a card number (spaces/dashes
+// stripped). Returns false for non-digit input or a failed checksum.
+func luhnValid(number string) bool {
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, number)
+	if len(digits) < 13 || len(digits) > 19 {
+		return false
+	}
+	sum := 0
+	alternate := false
+	for i := len(digits) - 1; i >= 0; i-- {
+		n := int(digits[i] - '0')
+		if alternate {
+			n *= 2
+			if n > 9 {
+				n -= 9
+			}
+		}
+		sum += n
+		alternate = !alternate
+	}
+	return sum%10 == 0
+}
+
+func isAllDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func validEmailShape(email string) bool {
@@ -241,13 +338,18 @@ func chargeFingerprint(req validatedCharge) string {
 	payload := struct {
 		AmountKobo        int64           `json:"amount_kobo"`
 		Currency          string          `json:"currency"`
+		Channel           string          `json:"channel"`
 		MerchantReference string          `json:"merchant_reference,omitempty"`
 		CustomerEmail     string          `json:"customer_email,omitempty"`
 		CustomerName      string          `json:"customer_name,omitempty"`
+		CardLast4         string          `json:"card_last4,omitempty"`
+		CardExpiryMonth   int             `json:"card_expiry_month,omitempty"`
+		CardExpiryYear    int             `json:"card_expiry_year,omitempty"`
 		Metadata          json.RawMessage `json:"metadata"`
 	}{
 		AmountKobo: req.amountKobo,
 		Currency:   req.currency,
+		Channel:    req.channel,
 		Metadata:   req.metadata,
 	}
 	if req.merchantReference != nil {
@@ -258,6 +360,11 @@ func chargeFingerprint(req validatedCharge) string {
 	}
 	if req.customerName != nil {
 		payload.CustomerName = *req.customerName
+	}
+	if req.channel == string(domain.ChannelCard) {
+		payload.CardLast4 = req.cardLast4
+		payload.CardExpiryMonth = req.cardExpiryMonth
+		payload.CardExpiryYear = req.cardExpiryYear
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
@@ -281,36 +388,50 @@ func (s *ChargeService) createCharge(ctx context.Context, principal domain.Princ
 			return ChargeResult{}, err
 		}
 
-		vaReq := payment.VirtualAccountRequest{
+		params := domain.CreateChargeParams{
+			MerchantID:        principal.MerchantID,
 			Reference:         reference,
+			MerchantReference: req.merchantReference,
 			AmountKobo:        req.amountKobo,
 			Currency:          req.currency,
-			CustomerEmail:     strValue(req.customerEmail),
-			CustomerName:      strValue(req.customerName),
-			MerchantReference: strValue(req.merchantReference),
-		}
-		va, err := s.provider.CreateDynamicVirtualAccount(ctx, vaReq)
-		if err != nil {
-			return ChargeResult{}, fmt.Errorf("%w: %w", ErrProviderUnavailable, err)
+			Channel:           domain.Channel(req.channel),
+			CustomerEmail:     req.customerEmail,
+			CustomerName:      req.customerName,
+			Metadata:          req.metadata,
 		}
 
-		providerName := s.provider.Name()
-		txn, err := s.repo.CreatePendingCharge(ctx, CreateChargeParams{
-			MerchantID:             principal.MerchantID,
-			Reference:              reference,
-			MerchantReference:      req.merchantReference,
-			AmountKobo:             req.amountKobo,
-			Currency:               req.currency,
-			Channel:                domain.ChannelVirtualAccount,
-			CustomerEmail:          req.customerEmail,
-			CustomerName:           req.customerName,
-			VirtualAccountNumber:   &va.AccountNumber,
-			VirtualAccountBankName: &va.BankName,
-			VirtualAccountName:     &va.AccountName,
-			Provider:               &providerName,
-			ProviderReference:      &va.ProviderReference,
-			Metadata:               req.metadata,
-		})
+		if req.channel == string(domain.ChannelCard) {
+			// Card rail: no virtual account allocated, no provider call.
+			// The charge stays pending until captured by a card webhook or
+			// settlement flow (out of scope for MVP).
+			params.CardLast4 = &req.cardLast4
+			params.CardExpiryMonth = &req.cardExpiryMonth
+			params.CardExpiryYear = &req.cardExpiryYear
+		} else {
+			// Virtual account rail: allocate a dynamic NUBAN from the
+			// provider before persisting.
+			vaReq := payment.VirtualAccountRequest{
+				Reference:         reference,
+				AmountKobo:        req.amountKobo,
+				Currency:          req.currency,
+				CustomerEmail:     strValue(req.customerEmail),
+				CustomerName:      strValue(req.customerName),
+				MerchantReference: strValue(req.merchantReference),
+			}
+			va, err := s.provider.CreateDynamicVirtualAccount(ctx, vaReq)
+			if err != nil {
+				return ChargeResult{}, fmt.Errorf("%w: %w", ErrProviderUnavailable, err)
+			}
+
+			providerName := s.provider.Name()
+			params.VirtualAccountNumber = &va.AccountNumber
+			params.VirtualAccountBankName = &va.BankName
+			params.VirtualAccountName = &va.AccountName
+			params.Provider = &providerName
+			params.ProviderReference = &va.ProviderReference
+		}
+
+		txn, err := s.repo.CreatePendingCharge(ctx, params)
 		if err == nil {
 			return ChargeResult{Transaction: txn}, nil
 		}

@@ -54,6 +54,10 @@ type Transaction struct {
 	Provider               *string
 	ProviderReference      *string
 
+	CardLast4       *string
+	CardExpiryMonth *int
+	CardExpiryYear  *int
+
 	PaidAt *time.Time
 	// FeeKobo is the gateway fee taken at settlement; 0 until success.
 	FeeKobo       int64
@@ -64,8 +68,9 @@ type Transaction struct {
 }
 
 // CreateChargeParams carries everything needed to persist a pending
-// charge together with its allocated virtual account. It lives in the
-// domain so the service and store layers share one definition.
+// charge together with its allocated virtual account (virtual_account
+// channel) or card details (card channel). It lives in the domain so the
+// service and store layers share one definition.
 type CreateChargeParams struct {
 	MerchantID        string
 	Reference         string
@@ -82,10 +87,19 @@ type CreateChargeParams struct {
 	Provider               *string
 	ProviderReference      *string
 
+	CardLast4       *string
+	CardExpiryMonth *int
+	CardExpiryYear  *int
+
 	Metadata json.RawMessage
 }
 
 // HasVirtualAccount reports whether a dynamic NUBAN was allocated.
 func (t Transaction) HasVirtualAccount() bool {
 	return t.VirtualAccountNumber != nil && *t.VirtualAccountNumber != ""
+}
+
+// HasCard reports whether the charge was initialized on the card rail.
+func (t Transaction) HasCard() bool {
+	return t.CardLast4 != nil && *t.CardLast4 != ""
 }
