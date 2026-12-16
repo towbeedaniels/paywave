@@ -204,6 +204,149 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReadinessEnvelope'}
+  /v1/admin/merchants:
+    post:
+      tags: [Admin]
+      operationId: createMerchant
+      summary: Provision a merchant (admin only)
+      description: |
+        Creates a merchant, its settlement (merchant_payable) ledger account,
+        first API key, and a webhook signing secret — atomically. The
+        plaintext `api_key` and `webhook_secret` appear in this response
+        exactly once and cannot be retrieved later. Requires the admin
+        credential (env `ADMIN_API_KEY`); disabled (503) when unset.
+      security:
+        - AdminKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateMerchantRequest'}
+            example:
+              business_name: Ada Ventures Ltd
+              email: ops@adaventures.example.ng
+              webhook_url: https://adaventures.example.ng/webhooks/paywave
+              fee_bps: 150
+              key_type: test
+      responses:
+        '201':
+          description: Merchant created; credentials shown once
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MerchantCreatedEnvelope'}
+        '400':
+          description: Invalid JSON body or failed validation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: invalid merchant request}
+        '401':
+          description: Missing or invalid admin key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: missing or invalid admin key}
+        '409':
+          description: A merchant with this email already exists
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: 'a merchant with this email already exists'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: Admin API not configured (ADMIN_API_KEY unset)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: 'admin API not configured'}
+  /v1/admin/merchants/{merchant_id}:
+    parameters:
+      - name: merchant_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Admin]
+      operationId: getMerchant
+      summary: Get a merchant profile (admin only)
+      description: Profile inspection. Never includes the webhook secret or any API key material.
+      security:
+        - AdminKeyAuth: []
+      responses:
+        '200':
+          description: Merchant profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MerchantEnvelope'}
+        '401':
+          description: Missing or invalid admin key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: missing or invalid admin key}
+        '404':
+          description: Merchant not found
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: merchant not found}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: Admin API not configured (ADMIN_API_KEY unset)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: 'admin API not configured'}
+  /v1/admin/merchants/{merchant_id}/api-keys:
+    parameters:
+      - name: merchant_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      tags: [Admin]
+      operationId: issueMerchantAPIKey
+      summary: Issue a new API key for a merchant (admin only)
+      description: The plaintext key is shown once in this response. With `revoke_existing`, the merchant's other non-expiring keys are revoked in the same operation.
+      security:
+        - AdminKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueAPIKeyRequest'}
+            example: {key_type: test, revoke_existing: false}
+      responses:
+        '201':
+          description: API key created; plaintext shown once
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedAPIKeyEnvelope'}
+        '400':
+          description: Invalid JSON body or failed validation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: invalid api key request}
+        '401':
+          description: Missing or invalid admin key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: missing or invalid admin key}
+        '404':
+          description: Merchant not found
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: merchant not found}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: Admin API not configured (ADMIN_API_KEY unset)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {status: false, message: 'admin API not configured'}
 webhooks:
   chargeSuccess:
     post:
@@ -241,6 +384,11 @@ components:
       scheme: bearer
       bearerFormat: 'sk_test_… / sk_live_… API key'
       description: Merchant API key issued by the seed/provisioning CLI (`sk_test_` sandbox, `sk_live_` production)
+    AdminKeyAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: 'ADMIN_API_KEY operational secret'
+      description: Shared admin credential (env ADMIN_API_KEY) for the /v1/admin onboarding endpoints. Merchant API keys are NOT accepted here. When ADMIN_API_KEY is unset the admin API is disabled (503).
   schemas:
     ChargeInitializeRequest:
       type: object
@@ -427,6 +575,88 @@ components:
       properties:
         status: {type: boolean, enum: [false]}
         message: {type: string}
+    CreateMerchantRequest:
+      type: object
+      additionalProperties: false
+      required: [business_name, email]
+      properties:
+        business_name: {type: string, minLength: 1}
+        email: {type: string, format: email}
+        webhook_url:
+          type: string
+          format: uri
+          description: HTTPS endpoint for charge.success webhooks; omit for no webhooks
+        fee_bps:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 10000
+          default: 150
+          description: Gateway fee in basis points (150 = 1.5%)
+        key_type:
+          type: string
+          enum: [test, live]
+          default: test
+          description: Type of the first API key issued
+    IssueAPIKeyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        key_type: {type: string, enum: [test, live], default: test}
+        revoke_existing:
+          type: boolean
+          default: false
+          description: Revoke the merchant's other non-expiring keys in the same operation
+    Merchant:
+      type: object
+      required: [id, business_name, email, fee_bps, webhook_url, has_webhook_secret, status, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        business_name: {type: string}
+        email: {type: string, format: email}
+        fee_bps: {type: integer, format: int64}
+        webhook_url: {type: [string, 'null']}
+        has_webhook_secret: {type: boolean, description: Whether a webhook signing secret is configured (the secret itself is never returned here)}
+        status: {type: string, enum: [active, suspended]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    MerchantCreatedEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean, enum: [true]}
+        message: {type: string, example: merchant created}
+        data:
+          allOf:
+            - {$ref: '#/components/schemas/Merchant'}
+            - type: object
+              required: [api_key, webhook_secret, api_key_id]
+              properties:
+                api_key: {type: string, description: 'Plaintext secret key — shown ONCE, never retrievable again'}
+                webhook_secret: {type: string, description: 'Outbound webhook signing secret — shown ONCE, never retrievable again'}
+                api_key_id: {type: string, format: uuid}
+    IssuedAPIKeyEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean, enum: [true]}
+        message: {type: string, example: api key created}
+        data:
+          type: object
+          required: [api_key, api_key_id, key_prefix, key_type, created_at]
+          properties:
+            api_key: {type: string, description: 'Plaintext secret key — shown ONCE, never retrievable again'}
+            api_key_id: {type: string, format: uuid}
+            key_prefix: {type: string, description: Stored public lookup prefix (first 16 chars of the key)}
+            key_type: {type: string, enum: [test, live]}
+            created_at: {type: string, format: date-time}
+    MerchantEnvelope:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: {type: boolean, enum: [true]}
+        message: {type: string, example: ok}
+        data: {$ref: '#/components/schemas/Merchant'}
   responses:
     BadRequest:
       description: Invalid JSON body or failed validation

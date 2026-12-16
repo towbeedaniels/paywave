@@ -47,6 +47,13 @@ and the module-by-module build order.
       auth, idempotent replay, settlement, signed webhook + retry,
       mismatch/suspense, balanced journals); `make curl-demo` is a
       manual curl walkthrough against a running stack
+- [x] Admin onboarding API — `POST /v1/admin/merchants` and
+      `POST /v1/admin/merchants/{id}/api-keys` (provision merchant,
+      payable account, API key, webhook secret — shown once), plus
+      `GET /v1/admin/merchants/{id}` profile inspection, all behind a
+      shared `ADMIN_API_KEY` Bearer credential (503 when unset so
+      provisioning stays seed-CLI-only until configured); reuses the
+      same repository and key generation as the seed CLI
 
 ## Run it (infrastructure)
 
@@ -73,9 +80,31 @@ make up POSTGRES_PORT=5433 REDIS_PORT=6380
 > make up POSTGRES_PORT=5433 REDIS_PORT=6380
 > DATABASE_URL=postgres://paywave:paywave@localhost:5433/paywave?sslmode=disable \
 > REDIS_ADDR=localhost:6380 BANK_WEBHOOK_SECRET=change-me-local-sandbox-secret \
+> ADMIN_API_KEY=change-me-local-admin-key \
 > make run-api
 > DATABASE_URL=postgres://paywave:paywave@localhost:5433/paywave?sslmode=disable make seed
 > curl localhost:8080/healthz localhost:8080/readyz
 > ```
+
+Provision a merchant through the admin API (replace secrets):
+
+```sh
+API_KEY="sk_test_..."   # from make seed
+ADMIN_KEY="change-me-local-admin-key"
+
+curl -s -X POST localhost:8080/v1/admin/merchants \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"business_name":"Ada Ventures Ltd","email":"ops@adaventures.example.ng","webhook_url":"https://adaventures.example.ng/webhooks/paywave","fee_bps":150,"key_type":"test"}'
+
+# Response shows api_key and webhook_secret ONCE — save them now.
+# GET profile (never returns the secret):
+curl -s -H "Authorization: Bearer $ADMIN_KEY" localhost:8080/v1/admin/merchants/<merchant_id>
+
+# Issue an additional key (revoke_existing rotates all others):
+curl -s -X POST localhost:8080/v1/admin/merchants/<merchant_id>/api-keys \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -d '{"key_type":"test","revoke_existing":false}'
+```
 
 All monetary values are stored as `BIGINT` **kobo** — never floats.

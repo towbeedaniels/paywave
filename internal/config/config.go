@@ -28,6 +28,10 @@ type Config struct {
 	// provider. Loaded now so the env contract is stable; the provider module
 	// (which enforces its presence there) is built later.
 	BankWebhookSecret string
+	// AdminAPIKey authenticates the /v1/admin onboarding endpoints. Empty
+	// disables the admin API entirely (503); it is a shared operational
+	// secret, never a merchant credential.
+	AdminAPIKey string
 	// ShutdownTimeout bounds graceful HTTP shutdown after SIGINT/SIGTERM.
 	ShutdownTimeout time.Duration
 	// ReadinessTimeout bounds each dependency check in /readyz.
@@ -52,6 +56,7 @@ func Load() (Config, error) {
 		DatabaseURL:       envOr("DATABASE_URL", defaultDatabaseURL),
 		RedisAddr:         envOr("REDIS_ADDR", defaultRedisAddr),
 		BankWebhookSecret: os.Getenv("BANK_WEBHOOK_SECRET"),
+		AdminAPIKey:       strings.TrimSpace(os.Getenv("ADMIN_API_KEY")),
 		ShutdownTimeout:   defaultShutdownTimeout,
 		ReadinessTimeout:  defaultReadiness,
 	}

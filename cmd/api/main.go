@@ -85,6 +85,14 @@ func run(ctx context.Context) error {
 		service.NewBankWebhookService(repo, provider, dispatcher, logger), logger)
 	authMiddleware := middleware.Authenticate(repo, logger)
 
+	// Merchant onboarding behind the shared admin credential (disabled with
+	// 503 until ADMIN_API_KEY is configured).
+	admin := handlers.NewAdminHandler(service.NewAdminService(repo, logger), logger)
+	adminMiddleware := middleware.AdminAuthenticate(cfg.AdminAPIKey, logger)
+	if cfg.AdminAPIKey == "" {
+		logger.Warn("admin api disabled: ADMIN_API_KEY is not set")
+	}
+
 	health := handlers.NewHealthHandler(pool, redis.NewPinger(rdb), cfg.ReadinessTimeout)
 
 	router := chi.NewRouter()
@@ -95,9 +103,17 @@ func run(ctx context.Context) error {
 	router.Get("/readyz", health.Readiness)
 	router.Post("/internal/webhooks/bank", bankCredits.ProcessBankWebhook)
 	router.Route("/v1", func(r chi.Router) {
-		r.Use(authMiddleware)
-		r.Post("/charges/initialize", charges.Initialize)
-		r.Get("/transactions/{reference}", charges.GetTransaction)
+		r.Route("/admin", func(r chi.Router) {
+			r.Use(adminMiddleware)
+			r.Post("/merchants", admin.CreateMerchant)
+			r.Post("/merchants/{merchant_id}/api-keys", admin.IssueAPIKey)
+			r.Get("/merchants/{merchant_id}", admin.GetMerchant)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(authMiddleware)
+			r.Post("/charges/initialize", charges.Initialize)
+			r.Get("/transactions/{reference}", charges.GetTransaction)
+		})
 	})
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "route not found")

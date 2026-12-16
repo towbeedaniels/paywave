@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"paywave/internal/domain"
 )
@@ -45,6 +46,28 @@ func (r *Repository) FindMerchantByEmail(ctx context.Context, email string) (dom
 	return m, nil
 }
 
+// FindMerchantByID returns the merchant with the given ID, or
+// domain.ErrNotFound. A malformed (non-UUID) ID is also NotFound: callers
+// are HTTP handlers, where "no such merchant" is the truthful answer.
+func (r *Repository) FindMerchantByID(ctx context.Context, id string) (domain.Merchant, error) {
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1`,
+		strings.TrimSpace(id),
+	)
+	m, err := scanMerchant(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Merchant{}, fmt.Errorf("postgres: merchant by id %q: %w", id, domain.ErrNotFound)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22P02" { // invalid_text_representation (bad UUID)
+		return domain.Merchant{}, fmt.Errorf("postgres: merchant by id %q: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		return domain.Merchant{}, fmt.Errorf("postgres: merchant by id: %w", err)
+	}
+	return m, nil
+}
+
 // CreateMerchantWithAPIKey atomically creates a merchant, its
 // merchant_payable ledger account, and its first API key. Partial creation
 // (a merchant with no payable account, or a key pointing nowhere) is the
@@ -71,6 +94,12 @@ func (r *Repository) CreateMerchantWithAPIKey(
 		nullableText(params.WebhookSecret),
 	))
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+			pgErr.ConstraintName == "merchants_email_lower_uidx" {
+			return domain.Merchant{}, domain.APIKey{},
+				fmt.Errorf("postgres: insert merchant: %w", domain.ErrMerchantEmailExists)
+		}
 		return domain.Merchant{}, domain.APIKey{}, fmt.Errorf("postgres: insert merchant: %w", err)
 	}
 

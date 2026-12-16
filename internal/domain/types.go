@@ -11,6 +11,10 @@ import (
 // Callers compare with errors.Is.
 var ErrNotFound = errors.New("domain: not found")
 
+// ErrMerchantEmailExists is returned when provisioning a merchant whose
+// email is already registered (case-insensitive).
+var ErrMerchantEmailExists = errors.New("domain: merchant email already exists")
+
 // MerchantStatus is the lifecycle state of a merchant account.
 type MerchantStatus string
 

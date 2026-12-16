@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DB_NAME = "paywave_e2e"
 PG_USER = os.environ.get("POSTGRES_USER", "paywave")
 BANK_SECRET = "local-sandbox-secret"
+ADMIN_KEY = "e2e-admin-secret"
 failures = []
 procs = []
 tmpdir = None
@@ -203,7 +204,8 @@ def main():
     api_port = free_port()
     API = f"http://127.0.0.1:{api_port}"
     base_env = dict(os.environ, DATABASE_URL=db_url, REDIS_ADDR=redis_addr,
-                    BANK_WEBHOOK_SECRET=BANK_SECRET, APP_ENV="local")
+                    BANK_WEBHOOK_SECRET=BANK_SECRET, ADMIN_API_KEY=ADMIN_KEY,
+                    APP_ENV="local")
     procs.append(subprocess.Popen([f"{tmpdir}/worker"], cwd=ROOT, env=base_env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     procs.append(subprocess.Popen(
@@ -277,7 +279,40 @@ def main():
     st, got3 = req("GET", f"/v1/transactions/{ref3}", headers={"Authorization": "Bearer " + k3})
     check("mismatched charge stays pending", got3["data"]["status"] == "pending", got3)
 
-    # 7. Ledger sanity in SQL: every journal balanced, suspense funded.
+    # 7. Admin onboarding API: credential gate, provisioning, key issuance.
+    adm = {"Authorization": "Bearer " + ADMIN_KEY}
+    st, _ = req("POST", "/v1/admin/merchants",
+                {"business_name": "Nope", "email": "nope@example.ng"})
+    check("admin create without key -> 401", st == 401, st)
+    st, created = req("POST", "/v1/admin/merchants",
+                      {"business_name": "Admin Co", "email": "admin-e2e@example.ng",
+                       "webhook_url": ok_url}, adm)
+    d = created.get("data", {})
+    check("admin create merchant -> 201 with one-time credentials",
+          st == 201 and re.fullmatch(r"sk_test_[A-Za-z0-9_-]+", d.get("api_key", "") or "") is not None
+          and (d.get("webhook_secret", "").startswith("whsec_test_"))
+          and d.get("fee_bps") == 150, (st, created))
+    admin_mid = d.get("id", "")
+    st, dup = req("POST", "/v1/admin/merchants",
+                  {"business_name": "Again", "email": "admin-e2e@example.ng"}, adm)
+    check("admin duplicate email -> 409", st == 409, (st, dup))
+    st, prof = req("GET", f"/v1/admin/merchants/{admin_mid}", headers=adm)
+    check("admin get merchant -> 200 without secret",
+          st == 200 and prof["data"]["email"] == "admin-e2e@example.ng"
+          and "webhook_secret" not in prof["data"]
+          and prof["data"]["has_webhook_secret"] is True, (st, prof))
+    st, issued = req("POST", f"/v1/admin/merchants/{admin_mid}/api-keys", {}, adm)
+    check("admin issue api key -> 201 distinct plaintext",
+          st == 201 and issued["data"]["api_key"].startswith("sk_test_")
+          and issued["data"]["api_key"] != d.get("api_key"), (st, issued))
+    st, _ = req("POST", "/v1/admin/merchants/22222222-2222-4222-8222-222222222222/api-keys", {}, adm)
+    check("admin issue key unknown merchant -> 404", st == 404, st)
+    # The admin-issued first key must actually authenticate.
+    st, via_admin = req("POST", "/v1/charges/initialize", {"amount_kobo": 500},
+                        {"Authorization": "Bearer " + d["api_key"]})
+    check("admin-issued key authenticates -> 201", st == 201, (st, via_admin))
+
+    # 8. Ledger sanity in SQL: every journal balanced, suspense funded.
     unbalanced = compose_psql(DB_NAME, "-tAc",
         "SELECT count(*) FROM (SELECT journal_id FROM ledger_entries "
         "GROUP BY journal_id HAVING SUM(debit_kobo) <> SUM(credit_kobo)) s").strip()

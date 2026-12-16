@@ -10,7 +10,7 @@ func unsetAll(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"APP_ENV", "HTTP_ADDR", "DATABASE_URL", "REDIS_ADDR",
-		"BANK_WEBHOOK_SECRET", "SHUTDOWN_TIMEOUT", "READINESS_TIMEOUT",
+		"BANK_WEBHOOK_SECRET", "ADMIN_API_KEY", "SHUTDOWN_TIMEOUT", "READINESS_TIMEOUT",
 	} {
 		t.Setenv(k, "")
 	}
@@ -45,6 +45,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("HTTP_ADDR", ":9090")
 	t.Setenv("READINESS_TIMEOUT", "500ms")
 	t.Setenv("SHUTDOWN_TIMEOUT", "3s")
+	t.Setenv("ADMIN_API_KEY", "admin-secret")
 
 	cfg, err := Load()
 	if err != nil {
@@ -58,6 +59,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.ShutdownTimeout != 3*time.Second {
 		t.Errorf("ShutdownTimeout = %s, want 3s", cfg.ShutdownTimeout)
+	}
+	if cfg.AdminAPIKey != "admin-secret" {
+		t.Errorf("AdminAPIKey = %q, want admin-secret", cfg.AdminAPIKey)
 	}
 }
 
