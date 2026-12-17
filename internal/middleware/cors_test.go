@@ -30,8 +30,8 @@ func TestCORSAllowsListedOrigin(t *testing.T) {
 	if got := rec.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "GET") || !strings.Contains(got, "OPTIONS") {
 		t.Errorf("methods = %q, want GET and OPTIONS", got)
 	}
-	if got := rec.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Authorization") || !strings.Contains(got, "Idempotency-Key") {
-		t.Errorf("headers = %q, want Authorization and Idempotency-Key", got)
+	if got := rec.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Authorization") || !strings.Contains(got, "Idempotency-Key") || !strings.Contains(got, "X-Bank-Signature") {
+		t.Errorf("headers = %q, want Authorization, Idempotency-Key and X-Bank-Signature", got)
 	}
 }
 

@@ -1,4 +1,4 @@
-.PHONY: help up down down-v logs ps migrate-up migrate-status psql seed run-api run-worker check fmt vet test build curl-demo integration
+.PHONY: help up down down-v logs ps migrate-up migrate-status psql seed run-api run-worker check fmt vet test build curl-demo integration web-dev web-build web-check
 
 # Defaults match .env.example / docker-compose.yml. Override on the command
 # line or via .env, e.g. `make up POSTGRES_PORT=5433 REDIS_PORT=6380` when the
@@ -70,3 +70,14 @@ integration: ## Self-contained end-to-end test (API+worker+receiver on a throwaw
 
 curl-demo: ## Curl walkthrough against a running API (needs PAYWAVE_API_KEY)
 	sh scripts/curl_demo.sh
+
+# --- Frontend (Next.js merchant dashboard in frontend/) ---
+
+web-dev: ## Run the merchant dashboard dev server (http://localhost:3000)
+	cd frontend && npm run dev
+
+web-build: ## Production-build the merchant dashboard
+	cd frontend && npm run build
+
+web-check: ## Frontend verification gate: lint + typecheck + production build
+	cd frontend && npm run lint && npm run typecheck && npm run build

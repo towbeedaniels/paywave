@@ -71,6 +71,14 @@ and the module-by-module build order.
 - [x] Refunds — `POST /v1/charges/{reference}/refund` reverses a settled
       charge: posts the balanced reversal journal, marks the transaction
       `refunded`, and inserts a refund row. A charge can only be refunded once
+- [x] CORS + dashboard endpoints — browser origins allow-listed via
+      `CORS_ALLOWED_ORIGINS`; `GET /v1/me/summary` (payable balance, volume,
+      fees, status counts) and `GET /v1/me/webhook-deliveries` power the UI
+- [x] Merchant dashboard frontend — Next.js app in `frontend/` (connect with
+      an `sk_test_` key, overview, transactions + detail with capture/refund,
+      create charge, webhook deliveries, settings/key rotation), plus dev-only
+      demo tools: a signature-verifying local webhook receiver and a bank
+      credit simulator
 
 ## Run it (infrastructure)
 
@@ -131,5 +139,45 @@ curl -s -X PATCH localhost:8080/v1/admin/merchants/<merchant_id>/status \
 curl -s -X PATCH localhost:8080/v1/admin/merchants/<merchant_id>/status \
   -H "Authorization: Bearer $ADMIN_KEY" -d '{"status":"active"}'
 ```
+
+## Merchant dashboard (frontend/)
+
+A Next.js + TypeScript + Tailwind app lives in `frontend/`. It is a demo
+merchant dashboard, not a login system: you paste a test API key
+(`sk_test_...`) on the connect screen and it is kept in browser
+`sessionStorage` only. Live keys are blocked in this demo UI, and the
+`ADMIN_API_KEY` must never be entered in a browser.
+
+```sh
+cd frontend
+cp .env.local.example .env.local   # set DEMO_WEBHOOK_SECRET (see below)
+npm install                        # first time only
+make web-dev                       # or: npm run dev  (http://localhost:3000)
+make web-check                     # lint + typecheck + production build
+```
+
+Full local loop (this machine's remapped infra ports):
+
+```sh
+# 1. API + worker (from repo root, env per the machine note above), then seed
+#    a merchant whose webhook URL is the dashboard's local receiver:
+DATABASE_URL=postgres://paywave:paywave@localhost:5433/paywave?sslmode=disable \
+REDIS_ADDR=localhost:6380 \
+  make seed SEED_ARGS="-email demo@example.ng -webhook-url http://127.0.0.1:3000/api/webhooks/paywave"
+#    -> note the printed sk_test_ key and whsec_ webhook secret (shown once)
+
+# 2. Frontend with the merchant webhook secret as the receiver's verify key
+#    (server-side only; never NEXT_PUBLIC_):
+cd frontend
+DEMO_WEBHOOK_SECRET=whsec_test_... NEXT_PUBLIC_DEMO_TOOLS=1 npm run dev
+```
+
+Then open http://localhost:3000, connect with the `sk_test_` key, create a
+virtual-account charge, use **Bank Simulator** (paste the API's
+`BANK_WEBHOOK_SECRET`) to send the exact-amount credit, and watch the charge
+settle, the **Receiver Demo** show the signature-valid `charge.success`, and
+the **Webhooks** page record the delivery. Demo receiver events are kept in
+memory only; the simulator and receiver viewer are dev-only
+(`NEXT_PUBLIC_DEMO_TOOLS=1`).
 
 All monetary values are stored as `BIGINT` **kobo** — never floats.
