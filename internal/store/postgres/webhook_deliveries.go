@@ -15,6 +15,13 @@ const webhookDeliveryColumns = `d.id, d.merchant_id, d.transaction_id, d.event_t
 	d.last_response_code, d.last_attempt_at, d.next_attempt_at, d.delivered_at,
 	d.created_at, d.updated_at, m.webhook_secret`
 
+// webhookDeliveryListColumns excludes the payload and webhook_secret:
+// the payload can be large and the secret is a credential.
+const webhookDeliveryListColumns = `d.id, d.transaction_id, d.event_type,
+	d.endpoint, d.status, d.attempts, d.last_error,
+	d.last_response_code, d.last_attempt_at, d.next_attempt_at, d.delivered_at,
+	d.created_at, d.updated_at`
+
 // GetWebhookDelivery loads a delivery plus its merchant's webhook secret
 // (needed to sign), or domain.ErrNotFound.
 func (r *Repository) GetWebhookDelivery(ctx context.Context, id string) (domain.WebhookDelivery, error) {
@@ -109,4 +116,45 @@ func scanWebhookDelivery(row webhookDeliveryScanner) (domain.WebhookDelivery, er
 	}
 	d.Status = domain.WebhookDeliveryStatus(status)
 	return d, nil
+}
+
+// ListWebhookDeliveriesByMerchant returns a merchant's outbound webhook
+// deliveries, newest first, with optional limit/offset pagination. The
+// payload is excluded (use the delivery detail for signed bytes) and the
+// webhook secret is never included.
+func (r *Repository) ListWebhookDeliveriesByMerchant(ctx context.Context, merchantID string, limit, offset int) ([]domain.WebhookDelivery, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+webhookDeliveryListColumns+`
+		 FROM webhook_deliveries d
+		 WHERE d.merchant_id = $1
+		 ORDER BY d.created_at DESC
+		 LIMIT $2 OFFSET $3`,
+		merchantID, limit, offset,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list webhook deliveries: %w", err)
+	}
+	defer rows.Close()
+
+	deliveries := []domain.WebhookDelivery{}
+	for rows.Next() {
+		var d domain.WebhookDelivery
+		var status string
+		err := rows.Scan(
+			&d.ID, &d.TransactionID, &d.EventType,
+			&d.Endpoint, &status, &d.Attempts, &d.LastError,
+			&d.LastResponseCode, &d.LastAttemptAt, &d.NextAttemptAt, &d.DeliveredAt,
+			&d.CreatedAt, &d.UpdatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: scan webhook delivery: %w", err)
+		}
+		d.Status = domain.WebhookDeliveryStatus(status)
+		d.MerchantID = merchantID
+		deliveries = append(deliveries, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: list webhook deliveries: %w", err)
+	}
+	return deliveries, nil
 }

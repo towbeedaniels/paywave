@@ -131,3 +131,30 @@ func TestSelfUpdateWebhookURL(t *testing.T) {
 		t.Fatalf("UpdateWebhookURL(unknown) error = %v, want ErrNotFound", err)
 	}
 }
+
+func (f *fakeSelfRepo) FindPayableAccount(_ context.Context, merchantID string) (string, error) {
+	if !f.merchantFound || f.merchant.ID != merchantID {
+		return "", fmt.Errorf("postgres: find payable account: %w", domain.ErrNotFound)
+	}
+	return "acct-payable-" + merchantID, nil
+}
+
+func (f *fakeSelfRepo) AccountBalance(_ context.Context, accountID string) (int64, error) {
+	return 150000, nil
+}
+
+func (f *fakeSelfRepo) TransactionStats(_ context.Context, merchantID string) (map[string]int64, int64, int64, error) {
+	if !f.merchantFound || f.merchant.ID != merchantID {
+		return nil, 0, 0, fmt.Errorf("postgres: transaction stats: %w", domain.ErrNotFound)
+	}
+	return map[string]int64{"success": 1, "pending": 2}, 250000, 3750, nil
+}
+
+func (f *fakeSelfRepo) ListWebhookDeliveriesByMerchant(_ context.Context, merchantID string, limit, offset int) ([]domain.WebhookDelivery, error) {
+	if !f.merchantFound || f.merchant.ID != merchantID {
+		return nil, fmt.Errorf("postgres: list webhook deliveries: %w", domain.ErrNotFound)
+	}
+	return []domain.WebhookDelivery{
+		{ID: "d-1", MerchantID: merchantID, EventType: "charge.success", Endpoint: "https://example.ng/hooks", Status: domain.WebhookDeliverySuccess, Attempts: 1},
+	}, nil
+}

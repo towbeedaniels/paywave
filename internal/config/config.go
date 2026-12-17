@@ -32,6 +32,10 @@ type Config struct {
 	// disables the admin API entirely (503); it is a shared operational
 	// secret, never a merchant credential.
 	AdminAPIKey string
+	// CORSAllowedOrigins is the list of origins allowed to make cross-origin
+	// requests to the API (e.g. a merchant dashboard). Empty means no origins
+	// are allowed (safe default); set explicitly for each deployment.
+	CORSAllowedOrigins []string
 	// ShutdownTimeout bounds graceful HTTP shutdown after SIGINT/SIGTERM.
 	ShutdownTimeout time.Duration
 	// ReadinessTimeout bounds each dependency check in /readyz.
@@ -43,6 +47,7 @@ const (
 	defaultHTTPAddr        = ":8080"
 	defaultDatabaseURL     = "postgres://paywave:paywave@localhost:5432/paywave?sslmode=disable"
 	defaultRedisAddr       = "localhost:6379"
+	defaultCORSOrigins     = "http://localhost:3000"
 	defaultShutdownTimeout = 10 * time.Second
 	defaultReadiness       = 2 * time.Second
 )
@@ -51,14 +56,15 @@ const (
 // values. Missing values fall back to the defaults above.
 func Load() (Config, error) {
 	cfg := Config{
-		Env:               envOr("APP_ENV", defaultEnv),
-		HTTPAddr:          envOr("HTTP_ADDR", defaultHTTPAddr),
-		DatabaseURL:       envOr("DATABASE_URL", defaultDatabaseURL),
-		RedisAddr:         envOr("REDIS_ADDR", defaultRedisAddr),
-		BankWebhookSecret: os.Getenv("BANK_WEBHOOK_SECRET"),
-		AdminAPIKey:       strings.TrimSpace(os.Getenv("ADMIN_API_KEY")),
-		ShutdownTimeout:   defaultShutdownTimeout,
-		ReadinessTimeout:  defaultReadiness,
+		Env:                envOr("APP_ENV", defaultEnv),
+		HTTPAddr:           envOr("HTTP_ADDR", defaultHTTPAddr),
+		DatabaseURL:        envOr("DATABASE_URL", defaultDatabaseURL),
+		RedisAddr:          envOr("REDIS_ADDR", defaultRedisAddr),
+		BankWebhookSecret:  os.Getenv("BANK_WEBHOOK_SECRET"),
+		AdminAPIKey:        strings.TrimSpace(os.Getenv("ADMIN_API_KEY")),
+		CORSAllowedOrigins: parseCORSOrigins(envOr("CORS_ALLOWED_ORIGINS", defaultCORSOrigins)),
+		ShutdownTimeout:    defaultShutdownTimeout,
+		ReadinessTimeout:   defaultReadiness,
 	}
 
 	if v := os.Getenv("SHUTDOWN_TIMEOUT"); v != "" {
@@ -126,4 +132,20 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// parseCORSOrigins splits a comma-separated list of origins, trims spaces,
+// and drops empty entries.
+func parseCORSOrigins(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	origins := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if o := strings.TrimSpace(p); o != "" {
+			origins = append(origins, o)
+		}
+	}
+	return origins
 }

@@ -102,6 +102,8 @@ func run(ctx context.Context) error {
 	router.Use(chimiddleware.RequestID)
 	router.Use(middleware.RequestLogger(logger))
 	router.Use(chimiddleware.Recoverer)
+	// CORS for merchant dashboards on other origins (dev: localhost:3000).
+	router.Use(middleware.CORS(cfg.CORSAllowedOrigins))
 	router.Get("/healthz", health.Liveness)
 	router.Get("/readyz", health.Readiness)
 	router.Post("/internal/webhooks/bank", bankCredits.ProcessBankWebhook)
@@ -121,6 +123,8 @@ func run(ctx context.Context) error {
 			r.Post("/charges/{reference}/capture", charges.CaptureCardCharge)
 			r.Post("/charges/{reference}/refund", charges.Refund)
 			r.Get("/me", self.GetProfile)
+			r.Get("/me/summary", self.GetSummary)
+			r.Get("/me/webhook-deliveries", self.ListWebhookDeliveries)
 			r.Post("/me/api-keys", self.RotateAPIKey)
 			r.Patch("/me/webhook-url", self.UpdateWebhookURL)
 		})

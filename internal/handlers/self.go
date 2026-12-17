@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"paywave/internal/domain"
 	"paywave/internal/httpx"
@@ -17,6 +19,8 @@ type SelfServicePort interface {
 	GetProfile(ctx context.Context, merchantID string) (domain.Merchant, error)
 	RotateAPIKey(ctx context.Context, merchantID string) (service.IssueAPIKeyResult, error)
 	UpdateWebhookURL(ctx context.Context, merchantID string, webhookURL *string) (domain.Merchant, error)
+	GetSummary(ctx context.Context, merchantID string) (domain.MerchantSummary, error)
+	ListWebhookDeliveries(ctx context.Context, merchantID string, limit, offset int) ([]domain.WebhookDelivery, error)
 }
 
 // SelfHandler serves the /v1/me self-serve endpoints. Every route is behind
@@ -116,4 +120,94 @@ func (h *SelfHandler) writeServiceError(w http.ResponseWriter, err error, valida
 		h.logger.Error("self-serve: unexpected error", "error", err)
 		httpx.Error(w, http.StatusInternalServerError, "internal error")
 	}
+}
+
+// GetSummary handles GET /v1/me/summary. Returns the merchant's settlement
+// summary: payable balance, total volume, total fees, and counts by status.
+func (h *SelfHandler) GetSummary(w http.ResponseWriter, r *http.Request) {
+	principal, ok := domain.PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusUnauthorized, "missing or invalid API key")
+		return
+	}
+
+	summary, err := h.self.GetSummary(r.Context(), principal.MerchantID)
+	if err != nil {
+		h.writeServiceError(w, err, "invalid summary request")
+		return
+	}
+
+	httpx.Success(w, http.StatusOK, "ok", map[string]any{
+		"payable_balance_kobo": summary.PayableBalanceKobo,
+		"total_volume_kobo":    summary.TotalVolumeKobo,
+		"total_fees_kobo":      summary.TotalFeesKobo,
+		"status_counts":        summary.StatusCounts,
+	})
+}
+
+// ListWebhookDeliveries handles GET /v1/me/webhook-deliveries. Returns the
+// merchant's outbound webhook deliveries, newest first, paginated.
+func (h *SelfHandler) ListWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
+	principal, ok := domain.PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.Error(w, http.StatusUnauthorized, "missing or invalid API key")
+		return
+	}
+
+	limit := 50
+	offset := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			limit = n
+		}
+	}
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+
+	deliveries, err := h.self.ListWebhookDeliveries(r.Context(), principal.MerchantID, limit, offset)
+	if err != nil {
+		h.writeServiceError(w, err, "invalid webhook delivery request")
+		return
+	}
+
+	data := make([]map[string]any, len(deliveries))
+	for i, d := range deliveries {
+		data[i] = webhookDeliveryResponse(d)
+	}
+	httpx.Success(w, http.StatusOK, "ok", map[string]any{
+		"deliveries": data,
+		"limit":      limit,
+		"offset":     offset,
+	})
+}
+
+func webhookDeliveryResponse(d domain.WebhookDelivery) map[string]any {
+	return map[string]any{
+		"id":                 d.ID,
+		"transaction_id":     strOrNil(d.TransactionID),
+		"event_type":         d.EventType,
+		"endpoint":           d.Endpoint,
+		"status":             string(d.Status),
+		"attempts":           d.Attempts,
+		"last_error":         strOrNil(d.LastError),
+		"last_response_code": d.LastResponseCode,
+		"last_attempt_at":    timePtr(d.LastAttemptAt),
+		"next_attempt_at":    timePtr(d.NextAttemptAt),
+		"delivered_at":       timePtr(d.DeliveredAt),
+		"created_at":         d.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		"updated_at":         d.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+	}
+}
+
+func timePtr(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.Format("2006-01-02T15:04:05Z07:00")
 }

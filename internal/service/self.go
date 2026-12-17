@@ -15,6 +15,10 @@ type SelfRepository interface {
 	FindMerchantByID(ctx context.Context, id string) (domain.Merchant, error)
 	CreateAPIKey(ctx context.Context, merchantID string, params postgres.NewAPIKeyParams, revokeExisting bool) (domain.APIKey, error)
 	UpdateWebhookURL(ctx context.Context, id string, webhookURL *string) (domain.Merchant, error)
+	FindPayableAccount(ctx context.Context, merchantID string) (string, error)
+	AccountBalance(ctx context.Context, accountID string) (int64, error)
+	TransactionStats(ctx context.Context, merchantID string) (map[string]int64, int64, int64, error)
+	ListWebhookDeliveriesByMerchant(ctx context.Context, merchantID string, limit, offset int) ([]domain.WebhookDelivery, error)
 }
 
 // SelfService powers merchant self-serve: profile lookup, API key rotation,
@@ -91,4 +95,43 @@ func (s *SelfService) UpdateWebhookURL(ctx context.Context, merchantID string, w
 		return domain.Merchant{}, fmt.Errorf("service: update webhook url: %w", err)
 	}
 	return merchant, nil
+}
+
+// GetSummary returns the merchant's settlement summary: payable balance,
+// total volume, total fees, and counts by transaction status.
+func (s *SelfService) GetSummary(ctx context.Context, merchantID string) (domain.MerchantSummary, error) {
+	if strings.TrimSpace(merchantID) == "" {
+		return domain.MerchantSummary{}, fmt.Errorf("%w: merchant_id is required", ErrValidation)
+	}
+	accountID, err := s.repo.FindPayableAccount(ctx, merchantID)
+	if err != nil {
+		return domain.MerchantSummary{}, fmt.Errorf("service: get summary: %w", err)
+	}
+	balance, err := s.repo.AccountBalance(ctx, accountID)
+	if err != nil {
+		return domain.MerchantSummary{}, fmt.Errorf("service: get summary: %w", err)
+	}
+	counts, volume, fees, err := s.repo.TransactionStats(ctx, merchantID)
+	if err != nil {
+		return domain.MerchantSummary{}, fmt.Errorf("service: get summary: %w", err)
+	}
+	return domain.MerchantSummary{
+		PayableBalanceKobo: balance,
+		TotalVolumeKobo:    volume,
+		TotalFeesKobo:      fees,
+		StatusCounts:       counts,
+	}, nil
+}
+
+// ListWebhookDeliveries returns a merchant's outbound webhook deliveries,
+// newest first, with optional limit/offset pagination.
+func (s *SelfService) ListWebhookDeliveries(ctx context.Context, merchantID string, limit, offset int) ([]domain.WebhookDelivery, error) {
+	if strings.TrimSpace(merchantID) == "" {
+		return nil, fmt.Errorf("%w: merchant_id is required", ErrValidation)
+	}
+	deliveries, err := s.repo.ListWebhookDeliveriesByMerchant(ctx, merchantID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("service: list webhook deliveries: %w", err)
+	}
+	return deliveries, nil
 }

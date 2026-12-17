@@ -86,3 +86,12 @@ type APIKey struct {
 	UpdatedAt      time.Time
 	MerchantStatus MerchantStatus
 }
+
+// MerchantSummary aggregates a merchant's settlement position from the
+// ledger and transaction tables. All amounts are integer kobo — never floats.
+type MerchantSummary struct {
+	PayableBalanceKobo int64            `json:"payable_balance_kobo"`
+	TotalVolumeKobo    int64            `json:"total_volume_kobo"`
+	TotalFeesKobo      int64            `json:"total_fees_kobo"`
+	StatusCounts       map[string]int64 `json:"status_counts"`
+}

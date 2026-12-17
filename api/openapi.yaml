@@ -322,6 +322,93 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/summary:
+    get:
+      tags: [Self-serve]
+      operationId: getMerchantSummary
+      summary: Get the authenticated merchant's settlement summary
+      description: |
+        Returns the merchant's payable balance, total volume, total fees,
+        and transaction counts grouped by status. All amounts are integer
+        kobo.
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: Merchant settlement summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message, data]
+                properties:
+                  status: {type: boolean, enum: [true]}
+                  message: {type: string, example: ok}
+                  data:
+                    type: object
+                    required: [payable_balance_kobo, total_volume_kobo, total_fees_kobo, status_counts]
+                    properties:
+                      payable_balance_kobo:
+                        type: integer
+                        format: int64
+                        description: Derived balance of the merchant's payable account (SUM(credit) - SUM(debit)), in kobo
+                      total_volume_kobo:
+                        type: integer
+                        format: int64
+                        description: Total amount_kobo across all transactions, in kobo
+                      total_fees_kobo:
+                        type: integer
+                        format: int64
+                        description: Total fee_kobo across all transactions, in kobo
+                      status_counts:
+                        type: object
+                        additionalProperties:
+                          type: integer
+                          format: int64
+                        description: Count of transactions per status (pending, success, failed, abandoned, expired, refunded)
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/webhook-deliveries:
+    get:
+      tags: [Self-serve]
+      operationId: listWebhookDeliveries
+      summary: List the authenticated merchant's outbound webhook deliveries
+      description: |
+        Returns the merchant's `charge.success` delivery history, newest
+        first, with optional `limit` (max 100, default 50) and `offset`
+        pagination. The signed payload is excluded; use the delivery detail
+        for full bytes. Delivery statuses: pending, success, failed.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: List of webhook deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message, data]
+                properties:
+                  status: {type: boolean, enum: [true]}
+                  message: {type: string, example: ok}
+                  data:
+                    type: object
+                    required: [deliveries, limit, offset]
+                    properties:
+                      deliveries:
+                        type: array
+                        items: {$ref: '#/components/schemas/WebhookDelivery'}
+                      limit: {type: integer}
+                      offset: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /internal/webhooks/bank:
     post:
       tags: [Bank webhooks]
@@ -931,6 +1018,26 @@ components:
                 api_key: {type: string, description: 'Plaintext secret key — shown ONCE, never retrievable again'}
                 webhook_secret: {type: string, description: 'Outbound webhook signing secret — shown ONCE, never retrievable again'}
                 api_key_id: {type: string, format: uuid}
+    WebhookDelivery:
+      type: object
+      required: [id, event_type, endpoint, status, attempts, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        transaction_id: {type: [string, 'null'], format: uuid, description: Matched gateway transaction reference when one matched}
+        event_type: {type: string, const: charge.success, description: Webhook event type}
+        endpoint: {type: string, format: uri, description: Merchant's configured webhook URL that was called}
+        status:
+          type: string
+          enum: [pending, success, failed]
+          description: Delivery lifecycle state
+        attempts: {type: integer, description: Number of delivery attempts made}
+        last_error: {type: [string, 'null'], description: Last error message when an attempt failed}
+        last_response_code: {type: [integer, 'null'], description: Last HTTP response code received}
+        last_attempt_at: {type: [string, 'null'], format: date-time, description: Timestamp of the last attempt}
+        next_attempt_at: {type: [string, 'null'], format: date-time, description: Scheduled time for the next retry}
+        delivered_at: {type: [string, 'null'], format: date-time, description: Timestamp of successful delivery}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
     IssuedAPIKeyEnvelope:
       type: object
       required: [status, message, data]
